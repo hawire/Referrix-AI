@@ -50,7 +50,8 @@ backend/app/
 ├── main.py              # FastAPI lifecycle, CORS, exception handlers, router mount
 ├── core/
 │   ├── config.py        # Environment settings via pydantic-settings
-│   ├── security.py      # (Phase 3) Password hashing, JWT encoding/decoding, RBAC deps
+│   ├── security.py      # (Phase 3) Argon2id hashing, JWT encoding/decoding
+│   ├── init_super_admin.py # (Phase 3) Secure initial Super Admin CLI
 │   └── logging.py       # (Phase 13) Structured request/audit logging
 ├── db/
 │   ├── base.py          # (Phase 2) SQLAlchemy DeclarativeBase & naming conventions

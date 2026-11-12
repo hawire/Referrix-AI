@@ -2,7 +2,7 @@
 
 An AI-powered multi-hospital patient referral coordination platform connecting registered hospitals through a centralized network managed by a Super Admin.
 
-> **Current Stage:** Phase 2 — Database and Backend Foundation (PostgreSQL via Docker Compose, 17 normalized SQLAlchemy 2.x models, Alembic migrations, idempotent 5-hospital network seed, and database-aware health checks).
+> **Current Stage:** Phase 3 — Authentication and Super Admin (Argon2id password hashing, JWT authentication, RBAC & hospital-scoped authorization, Super Admin CLI initialization, login/session management UI, and Super Admin dashboard shell).
 
 ---
 
@@ -109,6 +109,7 @@ Copy templates before running services (never commit `.env` files):
   - `DATABASE_URL`: SQLAlchemy connection URI (e.g., `postgresql+psycopg://<user>:<password>@localhost:5433/referrix_ai`)
   - `TEST_DATABASE_URL`: Isolated test database URI (e.g., `postgresql+psycopg://<user>:<password>@localhost:5433/referrix_ai_test`)
   - `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_ECHO`
+  - `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES` (32+ character signing key required in Phase 3+)
 - Frontend `frontend/.env` (copy from `frontend/.env.example`):
   - `VITE_API_BASE_URL`, `VITE_APP_NAME`
 
@@ -168,6 +169,15 @@ Registers the 5 initial network hospitals (University of Gondar, Felege Hiwot, T
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m app.db.seed
+```
+
+### Initialize First Super Admin (Phase 3+)
+
+Create the initial `SUPER_ADMIN` account securely via interactive prompt (or `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_FULL_NAME`, `SUPER_ADMIN_PASSWORD` environment variables). Duplicate initialization is prevented and passwords are never echoed or printed:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m app.core.init_super_admin
 ```
 
 ### Start Backend API Server

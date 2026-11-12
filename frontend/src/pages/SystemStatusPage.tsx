@@ -21,14 +21,20 @@ const MILESTONE_SUMMARY = [
   {
     phase: 'Phase 2',
     title: 'Database & Backend Foundation',
-    status: 'Active',
+    status: 'Completed',
     description: 'PostgreSQL via Docker, 17 normalized SQLAlchemy 2.x models, Alembic migrations, and 5-hospital seed.',
   },
   {
-    phase: 'Phase 3–5',
-    title: 'Auth, RBAC, Hospital Registry & Liaison Dashboards',
+    phase: 'Phase 3',
+    title: 'Authentication & Super Admin',
+    status: 'Active',
+    description: 'Argon2id hashing, JWT authentication, RBAC & hospital isolation, and Super Admin governance shell.',
+  },
+  {
+    phase: 'Phase 4–5',
+    title: 'Hospital Registry & Liaison Dashboards',
     status: 'Planned',
-    description: 'JWT security, Super Admin management console, and role-scoped Referring & Receiving Liaison workspaces.',
+    description: 'Hospital/department CRUD, liaison account UI, and role-scoped Referring & Receiving workspaces.',
   },
   {
     phase: 'Phase 6–12',

@@ -1,0 +1,82 @@
+"""Authentication and user profile Pydantic schemas."""
+
+from datetime import datetime
+from typing import Literal
+import uuid
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from app.models.enums import DataOrigin, LiaisonRole, UserRole
+
+
+class HospitalSummary(BaseModel):
+    """Concise registered hospital metadata returned in profile and overview responses."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    city: str
+    region: str | None = None
+    facility_level: str | None = None
+    is_active: bool
+    is_demo_seed: bool
+    data_origin: DataOrigin
+
+
+class LiaisonAssignmentResponse(BaseModel):
+    """Hospital liaison responsibility assignment."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    hospital_id: uuid.UUID
+    department_id: uuid.UUID | None = None
+    liaison_role: LiaisonRole
+    is_primary: bool
+    is_active: bool
+    assigned_at: datetime
+    hospital: HospitalSummary | None = None
+
+
+class UserProfileResponse(BaseModel):
+    """Authenticated or managed user profile (never includes password hashes)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    email: EmailStr
+    full_name: str
+    role: UserRole
+    phone: str | None = None
+    primary_hospital_id: uuid.UUID | None = None
+    primary_hospital: HospitalSummary | None = None
+    is_active: bool
+    last_login_at: datetime | None = None
+    created_at: datetime
+    liaison_assignments: list[LiaisonAssignmentResponse] = []
+
+
+class LoginRequest(BaseModel):
+    """Email and password login payload."""
+
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=256)
+
+
+class TokenResponse(BaseModel):
+    """JWT access-token payload returned on successful authentication."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    expires_at: datetime
+    user: UserProfileResponse
+
+
+class LogoutResponse(BaseModel):
+    """Confirmation payload returned after server-audited logout."""
+
+    message: str

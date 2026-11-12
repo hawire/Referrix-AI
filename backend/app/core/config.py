@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Referrix AI"
     APP_VERSION: str = "0.1.0"
     APP_ENV: str = "development"
-    APP_PHASE: str = "Phase 2 - Database and Backend Foundation"
+    APP_PHASE: str = "Phase 3 - Authentication and Super Admin"
     API_V1_PREFIX: str = "/api/v1"
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
     DB_POOL_TIMEOUT: int = Field(default=30, ge=1, le=120)
     DB_ECHO: bool = False
+
+    # JWT authentication settings (never hardcode a production secret here)
+    JWT_SECRET_KEY: str | None = Field(default=None)
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, ge=1, le=1440)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -39,6 +44,11 @@ class Settings(BaseSettings):
     def is_database_configured(self) -> bool:
         """Return True when a non-empty database URL is configured."""
         return bool(self.DATABASE_URL and self.DATABASE_URL.strip())
+
+    @property
+    def is_jwt_configured(self) -> bool:
+        """Return True when JWT_SECRET_KEY is configured with sufficient length."""
+        return bool(self.JWT_SECRET_KEY and len(self.JWT_SECRET_KEY.strip()) >= 32)
 
 
 @lru_cache

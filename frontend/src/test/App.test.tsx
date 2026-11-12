@@ -3,10 +3,22 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
+import { AuthProvider } from '../auth/AuthContext';
 import * as healthApi from '../api/health';
+
+function renderHealthRoute() {
+  return render(
+    <MemoryRouter initialEntries={['/health']}>
+      <AuthProvider>
+        <AppRoutes />
+      </AuthProvider>
+    </MemoryRouter>
+  );
+}
 
 describe('Platform Shell & Health Status', () => {
   afterEach(() => {
+    window.localStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -16,17 +28,13 @@ describe('Platform Shell & Health Status', () => {
       service: 'Referrix AI',
       version: '0.1.0',
       environment: 'development',
-      phase: 'Phase 2 - Database and Backend Foundation',
+      phase: 'Phase 3 - Authentication and Super Admin',
       database: 'connected',
       database_detail: null,
       timestamp: '2026-11-12T00:00:00Z',
     });
 
-    render(
-      <MemoryRouter>
-        <AppRoutes />
-      </MemoryRouter>
-    );
+    renderHealthRoute();
 
     expect(screen.getByText('Referrix AI')).toBeInTheDocument();
 
@@ -43,17 +51,13 @@ describe('Platform Shell & Health Status', () => {
       service: 'Referrix AI',
       version: '0.1.0',
       environment: 'development',
-      phase: 'Phase 2 - Database and Backend Foundation',
+      phase: 'Phase 3 - Authentication and Super Admin',
       database: 'unavailable',
       database_detail: 'Database connection failed (OperationalError).',
       timestamp: '2026-11-12T00:00:00Z',
     });
 
-    render(
-      <MemoryRouter>
-        <AppRoutes />
-      </MemoryRouter>
-    );
+    renderHealthRoute();
 
     await waitFor(() => {
       expect(screen.getByText(/Backend Online \(Database Degraded\):/i)).toBeInTheDocument();
@@ -72,7 +76,7 @@ describe('Platform Shell & Health Status', () => {
         service: 'Referrix AI',
         version: '0.1.0',
         environment: 'development',
-        phase: 'Phase 2 - Database and Backend Foundation',
+        phase: 'Phase 3 - Authentication and Super Admin',
         database: 'connected',
         database_detail: null,
         timestamp: '2026-11-12T00:00:00Z',
@@ -80,11 +84,7 @@ describe('Platform Shell & Health Status', () => {
 
     const user = userEvent.setup();
 
-    render(
-      <MemoryRouter>
-        <AppRoutes />
-      </MemoryRouter>
-    );
+    renderHealthRoute();
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Backend Service Unavailable');
