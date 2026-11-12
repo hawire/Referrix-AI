@@ -1,0 +1,20 @@
+# Referrix AI — 14-Phase Development Plan
+
+Each phase ends with verification tests, status reporting, and explicit approval before proceeding to the next phase.
+
+| Phase | Title | Core Deliverables & Milestones | Verification Gate |
+| :--- | :--- | :--- | :--- |
+| **1** | **Project Architecture & Initialization** | Env audit, architecture & folder design, FastAPI + Vite/React/TS scaffolding, `.env.example`, Git + `.gitignore`, health endpoint, initial UI shell. | `pytest` health test passes; `vitest` shell test passes; backend & frontend run locally. |
+| **2** | **Database & Backend Foundation** | PostgreSQL connection, SQLAlchemy base/session, all 15 normalized models, Alembic initial migration, idempotent 5-hospital network seed. | Alembic upgrade/downgrade succeeds cleanly; seed idempotency & model constraint tests pass. |
+| **3** | **Authentication & Super Admin** | Password hashing, JWT auth, RBAC dependencies, login endpoint/UI, Super Admin bootstrap & dashboard shell, audit logging foundation. | Auth unit & integration tests (401/403/200, inactive user denial, audit trail creation). |
+| **4** | **Hospital & Liaison Management** | Super Admin CRUD for hospitals, departments, specialties, resources (demo vs verified flags), and liaison account creation/activation. | Admin API & UI tests verifying hospital-scoped account creation and resource metadata. |
+| **5** | **Liaison Dashboards** | Distinct Referring Liaison & Receiving Liaison dashboards, navigation, empty/loading/error states, incoming queue & outgoing tracker shells. | Frontend RTL + backend RBAC tests confirming strict role & hospital isolation. |
+| **6** | **AI Integration & Conversation Memory** | Server-side OpenAI integration, multi-conversation CRUD, persistent `conversations` & `conversation_messages`, chat UI as primary referring entrypoint. | Mocked & live integration tests for conversation persistence, isolation, and non-exposure of keys. |
+| **7** | **Referral Information Extraction** | OpenAI Structured Outputs + backend validation tools extracting patient-specific referral context, missing-field detection, and follow-up prompts. | Extraction schema tests, missing-field follow-up tests, multi-patient context isolation tests. |
+| **8** | **Referral Document Generation** | Structured referral packet & downloadable PDF/HTML generation stored securely outside webroot; preview UI and authorized download endpoint. | Document generation tests, version tracking, cross-hospital unauthorized access denial tests. |
+| **9** | **Hospital Resource Matching** | Real PostgreSQL resource & specialty search, matching score & transparent explanation, clear labeling of verified vs. demo catalog resources. | Matching engine unit/integration tests confirming zero hardcoded hospital data. |
+| **10** | **Referral Submission & Receiving Workflow** | Liaison confirmation, referral submission, Receiving Liaison resource verification, accept / reject / request-info actions with audit logs & responses. | End-to-end submission & review tests across two hospitals; AI blocked from self-approving. |
+| **11** | **Alternative Hospital Coordination** | AI interpretation of rejection reasons, alternative hospital suggestions, re-routing while preserving original Referral ID and response history. | Tests verifying original Referral ID retention and complete multi-hospital response trail. |
+| **12** | **Appointments, Transfers & Notifications** | Appointment scheduling, transport/transfer coordination, clinical handover, completion state, in-app notification feed across roles. | Full 16-stage lifecycle integration tests from chat start to `COMPLETED`. |
+| **13** | **Security & Comprehensive Testing** | Security hardening audit (headers, rate/input validation, file storage, RBAC matrix), comprehensive Pytest + Vitest coverage. | Full security & regression test suite green with zero skipped failures. |
+| **14** | **Deployment** | Production Dockerfiles, Compose/deployment manifests, environment checklists, migration/seed runbooks, health probes. | Production build & containerized smoke tests verified. |

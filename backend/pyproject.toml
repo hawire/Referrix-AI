@@ -1,0 +1,10 @@
+[project]
+name = "referrix-ai-backend"
+version = "0.1.0"
+description = "Referrix AI multi-hospital patient referral coordination backend"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-v"
