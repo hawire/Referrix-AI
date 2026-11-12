@@ -8,13 +8,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
+from app.core.security import validate_jwt_configuration
 from app.db.session import dispose_engine, init_engine
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Manage database engine initialization and graceful shutdown."""
+    """Manage startup security/database validation and graceful shutdown."""
     settings = get_settings()
+    if settings.is_production:
+        validate_jwt_configuration(settings)
     if settings.is_database_configured:
         init_engine(settings)
     try:

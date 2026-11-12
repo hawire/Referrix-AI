@@ -31,8 +31,9 @@ apiClient.interceptors.response.use(
     const status = error?.response?.status;
     const requestUrl = String(error?.config?.url ?? '');
     const isLoginRequest = requestUrl.includes('/auth/login');
+    const hadAuthHeader = Boolean(error?.config?.headers?.Authorization);
 
-    if (status === 401 && !isLoginRequest && getStoredToken()) {
+    if (status === 401 && !isLoginRequest && (getStoredToken() || hadAuthHeader)) {
       clearStoredToken();
       unauthorizedHandler?.('Your session has expired. Please sign in again.');
     }

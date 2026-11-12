@@ -342,16 +342,40 @@ def set_assignment_active_status(
 
 
 def get_accessible_hospital_ids(session: Session, user: User) -> set[uuid.UUID]:
-    """Return the set of hospital UUIDs a liaison user is actively authorized to access."""
-    hospital_ids: set[uuid.UUID] = set()
-    if user.primary_hospital_id is not None:
-        hospital_ids.add(user.primary_hospital_id)
+    """Return active hospital UUIDs a liaison user is actively authorized to access.
 
-    assigned_ids = session.scalars(
-        select(HospitalLiaisonAssignment.hospital_id).where(
+    Deactivated liaison assignments revoke access to that hospital even if
+    `primary_hospital_id` still points to it, and inactive hospitals are excluded
+    from liaison scope.
+    """
+    assignments = session.execute(
+        select(
+            HospitalLiaisonAssignment.hospital_id,
+            HospitalLiaisonAssignment.is_active,
+        )
+        .join(Hospital, Hospital.id == HospitalLiaisonAssignment.hospital_id)
+        .where(
             HospitalLiaisonAssignment.user_id == user.id,
-            HospitalLiaisonAssignment.is_active.is_(True),
+            Hospital.is_active.is_(True),
         )
     ).all()
-    hospital_ids.update(assigned_ids)
+
+    active_assigned_ids = {hospital_id for hospital_id, is_active in assignments if is_active}
+    revoked_assigned_ids = {
+        hospital_id
+        for hospital_id, is_active in assignments
+        if not is_active and hospital_id not in active_assigned_ids
+    }
+
+    hospital_ids = set(active_assigned_ids)
+    if (
+        user.primary_hospital_id is not None
+        and user.primary_hospital_id not in revoked_assigned_ids
+    ):
+        primary_is_active = session.scalar(
+            select(Hospital.is_active).where(Hospital.id == user.primary_hospital_id)
+        )
+        if primary_is_active:
+            hospital_ids.add(user.primary_hospital_id)
+
     return hospital_ids

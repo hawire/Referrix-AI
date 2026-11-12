@@ -6,6 +6,7 @@ import os
 import uuid
 
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -14,10 +15,12 @@ from app.core.config import Settings, get_settings
 from app.core.init_super_admin import run_cli
 from app.core.security import (
     InvalidTokenError,
+    JwtNotConfiguredError,
     TokenExpiredError,
     create_access_token,
     decode_access_token,
     hash_password,
+    validate_jwt_configuration,
     verify_password,
 )
 from app.db.seed import seed_hospitals
@@ -406,3 +409,184 @@ def test_rbac_user_management_disabled_account_and_hospital_isolation(
     # Confirm assignment rows persisted
     assignment_count = db_session.scalar(select(func.count(HospitalLiaisonAssignment.id)))
     assert assignment_count == 3
+
+
+def test_production_jwt_configuration_rejects_weak_and_placeholder_secrets() -> None:
+    """Verify production JWT validation blocks missing, weak, placeholder, and unsafe algorithms."""
+    # Unsupported algorithm rejected at Settings validation
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, JWT_ALGORITHM="none", JWT_SECRET_KEY=TEST_JWT_SECRET)
+
+    # Missing or short secret rejected
+    with pytest.raises(JwtNotConfiguredError):
+        validate_jwt_configuration(Settings(_env_file=None, APP_ENV="production", JWT_SECRET_KEY=None))
+    with pytest.raises(JwtNotConfiguredError):
+        validate_jwt_configuration(Settings(_env_file=None, APP_ENV="production", JWT_SECRET_KEY="too-short"))
+
+    # Placeholder secret rejected even when >= 32 characters
+    with pytest.raises(JwtNotConfiguredError):
+        validate_jwt_configuration(
+            Settings(
+                _env_file=None,
+                APP_ENV="production",
+                JWT_SECRET_KEY="replace-with-strong-random-secret-at-least-32-chars",
+            )
+        )
+
+    # Local dev secret and low-entropy secret rejected in production
+    with pytest.raises(JwtNotConfiguredError):
+        validate_jwt_configuration(
+            Settings(
+                _env_file=None,
+                APP_ENV="production",
+                JWT_SECRET_KEY="referrix-local-dev-jwt-secret-key-2026-change-in-production",
+            )
+        )
+    with pytest.raises(JwtNotConfiguredError):
+        validate_jwt_configuration(
+            Settings(_env_file=None, APP_ENV="production", JWT_SECRET_KEY="a" * 40)
+        )
+
+    # Strong high-entropy secret succeeds in production
+    strong_secret = "xK9!mP2$vL7@qR4#nT8^wZ5&bC3*yF6%"
+    secret, cfg = validate_jwt_configuration(
+        Settings(_env_file=None, APP_ENV="production", JWT_SECRET_KEY=strong_secret)
+    )
+    assert secret == strong_secret
+    assert cfg.is_jwt_configured is True
+
+
+def test_deactivating_liaison_assignment_or_hospital_revokes_hospital_access(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    """Verify deactivated liaison assignments or inactive hospitals revoke scoped hospital access."""
+    seed_hospitals(db_session)
+    admin = create_initial_super_admin(
+        db_session,
+        email="scope.admin@referrix-health.org",
+        full_name="Scope Admin",
+        password="AdminStrongPass!2026",
+    )
+    db_session.commit()
+
+    hospitals = db_session.scalars(select(Hospital).order_by(Hospital.code.asc())).all()
+    hosp_a, hosp_b = hospitals[0], hospitals[1]
+
+    admin_login = api_client.post(
+        "/api/v1/auth/login",
+        json={"email": "scope.admin@referrix-health.org", "password": "AdminStrongPass!2026"},
+    )
+    admin_token = admin_login.json()["access_token"]
+
+    # Create liaison assigned to hosp_a
+    create_liaison = api_client.post(
+        "/api/v1/admin/users",
+        headers=_auth_header(admin_token),
+        json={
+            "email": "scope.liaison@gondar-hospital.org",
+            "full_name": "Scoped Liaison",
+            "password": "LiaisonPass!2026",
+            "role": "REFERRING_LIAISON",
+            "primary_hospital_id": str(hosp_a.id),
+            "create_primary_assignment": True,
+        },
+    )
+    assert create_liaison.status_code == 201
+    liaison_data = create_liaison.json()
+    assignment_id = liaison_data["liaison_assignments"][0]["id"]
+
+    liaison_login = api_client.post(
+        "/api/v1/auth/login",
+        json={"email": "scope.liaison@gondar-hospital.org", "password": "LiaisonPass!2026"},
+    )
+    liaison_token = liaison_login.json()["access_token"]
+    assert (
+        api_client.get(f"/api/v1/hospitals/{hosp_a.id}", headers=_auth_header(liaison_token)).status_code
+        == 200
+    )
+
+    # Super Admin deactivates the liaison assignment -> primary_hospital_id must NOT leak access
+    revoke_resp = api_client.patch(
+        f"/api/v1/admin/assignments/{assignment_id}/status",
+        headers=_auth_header(admin_token),
+        json={"is_active": False},
+    )
+    assert revoke_resp.status_code == 200
+    assert (
+        api_client.get(f"/api/v1/hospitals/{hosp_a.id}", headers=_auth_header(liaison_token)).status_code
+        == 403
+    )
+    assert api_client.get("/api/v1/hospitals", headers=_auth_header(liaison_token)).json() == []
+
+    # Query/body manipulation attempts cannot bypass hospital isolation or role checks
+    assert (
+        api_client.get(
+            f"/api/v1/hospitals?hospital_id={hosp_b.id}", headers=_auth_header(liaison_token)
+        ).json()
+        == []
+    )
+    assert (
+        api_client.patch(
+            f"/api/v1/admin/users/{liaison_data['id']}/hospital",
+            headers=_auth_header(liaison_token),
+            json={"hospital_id": str(hosp_b.id)},
+        ).status_code
+        == 403
+    )
+
+    # Reactivating assignment restores access, while deactivating the Hospital revokes liaison access
+    assert (
+        api_client.patch(
+            f"/api/v1/admin/assignments/{assignment_id}/status",
+            headers=_auth_header(admin_token),
+            json={"is_active": True},
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.get(f"/api/v1/hospitals/{hosp_a.id}", headers=_auth_header(liaison_token)).status_code
+        == 200
+    )
+
+    hosp_a.is_active = False
+    db_session.commit()
+    assert (
+        api_client.get(f"/api/v1/hospitals/{hosp_a.id}", headers=_auth_header(liaison_token)).status_code
+        == 403
+    )
+    # Super Admin still retains visibility across inactive hospitals
+    assert (
+        api_client.get(f"/api/v1/hospitals/{hosp_a.id}", headers=_auth_header(admin_token)).status_code
+        == 200
+    )
+    assert admin.id is not None
+
+
+def test_stateless_logout_audits_but_does_not_revoke_existing_jwt(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    """Empirically verify stateless Bearer JWT behavior after POST /api/v1/auth/logout."""
+    create_initial_super_admin(
+        db_session,
+        email="logout.audit@referrix-health.org",
+        full_name="Logout Audit Admin",
+        password="AdminStrongPass!2026",
+    )
+    db_session.commit()
+
+    login_resp = api_client.post(
+        "/api/v1/auth/login",
+        json={"email": "logout.audit@referrix-health.org", "password": "AdminStrongPass!2026"},
+    )
+    assert login_resp.status_code == 200
+    token = login_resp.json()["access_token"]
+
+    logout_resp = api_client.post("/api/v1/auth/logout", headers=_auth_header(token))
+    assert logout_resp.status_code == 200
+
+    # Documented limitation: stateless JWT remains accepted by backend until exp
+    post_logout_me = api_client.get("/api/v1/auth/me", headers=_auth_header(token))
+    assert post_logout_me.status_code == 200
+

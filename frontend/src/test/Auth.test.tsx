@@ -187,4 +187,47 @@ describe('Phase 3 Authentication & Super Admin Shell', () => {
     });
     expect(window.localStorage.getItem('referrix_access_token')).toBeNull();
   });
+
+  it('clears stored token and prompts login when backend returns 401 on a protected call', async () => {
+    const validToken = createFakeJwt(1800);
+    window.localStorage.setItem('referrix_access_token', validToken);
+    vi.spyOn(authApi, 'fetchCurrentUser').mockResolvedValue(SUPER_ADMIN_USER);
+
+    const { apiClient } = await import('../api/client');
+    vi.spyOn(apiClient, 'get').mockRejectedValueOnce({
+      isAxiosError: true,
+      config: { url: '/api/v1/admin/overview', headers: { Authorization: `Bearer ${validToken}` } },
+      response: { status: 401 },
+    });
+
+    // Trigger response error interceptor directly as Axios does on HTTP 401
+    const handlers = (
+      apiClient.interceptors.response as unknown as {
+        handlers: Array<{ rejected?: (err: unknown) => Promise<never> }>;
+      }
+    ).handlers;
+
+    renderWithRoute('/admin');
+
+    await waitFor(() => {
+      expect(screen.getByText('Hospital Network Overview')).toBeInTheDocument();
+    });
+
+    await expect(
+      handlers[0].rejected?.({
+        config: {
+          url: '/api/v1/admin/overview',
+          headers: { Authorization: `Bearer ${validToken}` },
+        },
+        response: { status: 401 },
+      })
+    ).rejects.toBeDefined();
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Your session has expired\. Please sign in again\./i)
+      ).toBeInTheDocument();
+    });
+    expect(window.localStorage.getItem('referrix_access_token')).toBeNull();
+  });
 });

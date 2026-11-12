@@ -10,7 +10,13 @@ from pwdlib import PasswordHash
 from pwdlib.exceptions import PwdlibError
 from pwdlib.hashers.argon2 import Argon2Hasher
 
-from app.core.config import Settings, get_settings
+from app.core.config import (
+    ALLOWED_JWT_ALGORITHMS,
+    DEV_SECRET_MARKERS,
+    PLACEHOLDER_SECRET_MARKERS,
+    Settings,
+    get_settings,
+)
 
 _password_hash = PasswordHash((Argon2Hasher(),))
 
@@ -48,14 +54,40 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
-def _require_jwt_secret(settings: Settings | None = None) -> tuple[str, Settings]:
-    """Validate and return configured JWT secret and settings."""
+def validate_jwt_configuration(settings: Settings | None = None) -> tuple[str, Settings]:
+    """Validate JWT algorithm and secret strength (enforcing strict rules in production)."""
     cfg = settings or get_settings()
+    if cfg.JWT_ALGORITHM not in ALLOWED_JWT_ALGORITHMS:
+        raise JwtNotConfiguredError(f"Unsupported JWT algorithm: {cfg.JWT_ALGORITHM}")
+
     if not cfg.JWT_SECRET_KEY or len(cfg.JWT_SECRET_KEY.strip()) < 32:
         raise JwtNotConfiguredError(
             "JWT_SECRET_KEY must be configured with at least 32 characters."
         )
-    return cfg.JWT_SECRET_KEY.strip(), cfg
+
+    secret = cfg.JWT_SECRET_KEY.strip()
+    lowered = secret.lower()
+    if any(marker in lowered for marker in PLACEHOLDER_SECRET_MARKERS):
+        raise JwtNotConfiguredError(
+            "JWT_SECRET_KEY cannot use a placeholder value."
+        )
+
+    if cfg.is_production:
+        if any(marker in lowered for marker in DEV_SECRET_MARKERS):
+            raise JwtNotConfiguredError(
+                "JWT_SECRET_KEY cannot use a local development secret in production."
+            )
+        if len(set(secret)) < 10:
+            raise JwtNotConfiguredError(
+                "JWT_SECRET_KEY has insufficient character entropy for production."
+            )
+
+    return secret, cfg
+
+
+def _require_jwt_secret(settings: Settings | None = None) -> tuple[str, Settings]:
+    """Validate and return configured JWT secret and settings."""
+    return validate_jwt_configuration(settings)
 
 
 def create_access_token(
