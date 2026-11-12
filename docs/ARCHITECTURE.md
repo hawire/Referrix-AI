@@ -26,7 +26,7 @@ Referrix AI uses a modular three-tier architecture designed for strict clinical 
                  v                                 v
 +---------------------------------+   +-----------------------------+
 |       PostgreSQL Database       |   |         OpenAI API          |
-|  - 15 Normalized Domain Tables  |   |  - Structured Extraction    |
+|  - 17 Normalized Domain Tables  |   |  - Structured Extraction    |
 |  - Audit Logs & Referral State  |   |  - Tool-Grounded Reasoning  |
 +---------------------------------+   +-----------------------------+
 ```
@@ -56,7 +56,7 @@ backend/app/
 │   ├── base.py          # (Phase 2) SQLAlchemy DeclarativeBase & naming conventions
 │   ├── session.py       # (Phase 2) Engine & session dependency
 │   └── seed.py          # (Phase 2/4) Idempotent 5-hospital network seed
-├── models/              # (Phase 2) 15 normalized SQLAlchemy ORM models
+├── models/              # (Phase 2) 17 normalized SQLAlchemy ORM models
 ├── schemas/             # Pydantic v2 request/response and OpenAI structured schemas
 ├── api/v1/endpoints/    # Versioned HTTP endpoints per bounded context
 ├── services/            # Pure business logic:
@@ -97,24 +97,26 @@ frontend/src/
 
 ---
 
-## 5. Normalized PostgreSQL Data Model (Planned for Phase 2)
+## 5. Normalized PostgreSQL Data Model (Implemented in Phase 2)
 
-15 core normalized entities:
-1. `hospitals` — Registered facilities, city/region, level, active flag, demo/operational metadata.
-2. `users` — Account credentials, role (`SUPER_ADMIN`, `REFERRING_LIAISON`, `RECEIVING_LIAISON`), `hospital_id`, active flag.
-3. `hospital_departments` — Facility departments and operational status.
+17 core normalized entities:
+1. `hospitals` — Registered facilities, city/region, level, active flag, demo/operational provenance.
+2. `users` — Account credentials, role (`SUPER_ADMIN`, `REFERRING_LIAISON`, `RECEIVING_LIAISON`), `primary_hospital_id`, active flag.
+3. `hospital_departments` — Facility departments, optional specialty link, and operational status.
 4. `specialties` — Canonical medical specialties catalog.
-5. `hospital_resources` — Equipment, ICU/ward capacity, diagnostics, availability status, verification timestamps, and verifier user reference.
-6. `conversations` — Referring liaison AI sessions (`user_id`, `hospital_id`, title, active status).
-7. `conversation_messages` — Ordered role/content/tool-call transcripts per conversation.
-8. `referral_drafts` — Patient-scoped structured referral payload, missing-field checklist, validation state, linked to a conversation.
-9. `referrals` — Canonical referral record with immutable human-readable Referral Code + UUID, lifecycle stage, source hospital, current target hospital, priority/urgency.
-10. `referral_documents` — Versioned referral document snapshots (JSON + generated PDF/HTML stored securely outside webroot).
-11. `referral_responses` — Per-hospital review log (accepted, rejected, additional_info_requested, rationale, responder, timestamp) preserving full re-routing history.
-12. `appointments` — Confirmed receiving clinic/admission slot details.
-13. `transfers` — Ambulance/transport dispatch, escort details, departure/arrival timestamps, and clinical handover confirmation.
-14. `notifications` — Role/hospital-targeted workflow alerts and read receipts.
-15. `audit_logs` — Immutable event trail (`actor_id`, `action`, `resource_type`, `resource_id`, metadata, IP/timestamp).
+5. `hospital_resources` — Equipment, ICU/ward capacity, diagnostics, availability status, verification status (`UNVERIFIED`, `DEMO_ONLY`, `VERIFIED`, `STALE`), demo flag, verification timestamps, and verifier user reference.
+6. `hospital_liaison_assignments` — Explicit user-to-hospital (`REFERRING` / `RECEIVING`) liaison assignments.
+7. `conversations` — Referring liaison AI sessions (`liaison_user_id`, `hospital_id`, title, status).
+8. `conversation_messages` — Ordered role/content/tool-call transcripts per conversation.
+9. `referral_drafts` — Patient-scoped structured referral payload, missing-field checklist, validation state, linked 1:1 to a conversation.
+10. `referrals` — Canonical referral record preserving UUID + unique Referral Code across hospital re-routing, lifecycle stage, source hospital, current target hospital, urgency.
+11. `referral_destination_attempts` — Per-hospital routing attempt history, match scores, active-attempt uniqueness constraint.
+12. `referral_documents` — Versioned referral document snapshots (JSONB + secure relative storage path outside webroot).
+13. `referral_responses` — Per-hospital review log (`ACCEPTED`, `REJECTED`, `ADDITIONAL_INFO_REQUESTED`, `INFO_PROVIDED`, `NOTE`), rationale, responder, verified resource snapshot.
+14. `appointments` — Confirmed receiving clinic/admission slot details.
+15. `transfers` — Ambulance/transport dispatch, escort details, departure/arrival timestamps, and clinical handover confirmation.
+16. `notifications` — User/hospital-targeted workflow alerts and read receipts.
+17. `audit_logs` — Immutable event trail (`actor_user_id`, `hospital_id`, `action`, `resource_type`, `resource_id`, details, IP/timestamp).
 
 ---
 

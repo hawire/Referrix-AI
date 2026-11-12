@@ -1,7 +1,10 @@
 """Health-check response schema."""
 
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel
+
+DatabaseHealthStatus = Literal["connected", "unavailable", "not_configured"]
 
 
 class HealthResponse(BaseModel):
@@ -12,5 +15,6 @@ class HealthResponse(BaseModel):
     version: str
     environment: str
     phase: str
-    database: str
+    database: DatabaseHealthStatus
+    database_detail: str | None = None
     timestamp: datetime

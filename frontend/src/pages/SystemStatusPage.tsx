@@ -21,8 +21,8 @@ const MILESTONE_SUMMARY = [
   {
     phase: 'Phase 2',
     title: 'Database & Backend Foundation',
-    status: 'Planned',
-    description: 'PostgreSQL connection, 15 normalized SQLAlchemy models, Alembic migrations, and 5-hospital network seed.',
+    status: 'Active',
+    description: 'PostgreSQL via Docker, 17 normalized SQLAlchemy 2.x models, Alembic migrations, and 5-hospital seed.',
   },
   {
     phase: 'Phase 3–5',
@@ -124,13 +124,28 @@ export function SystemStatusPage() {
             <div className="space-y-4">
               <div
                 role="status"
-                className="flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"
+                className={`flex items-start gap-3 rounded-lg border p-4 text-sm ${
+                  health.database === 'connected'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
               >
-                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
+                {health.database === 'connected' ? (
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" aria-hidden="true" />
+                )}
                 <div>
-                  <span className="font-semibold">Backend Online:</span> {health.service} v
-                  {health.version} ({health.environment}) responded with status{' '}
-                  <span className="font-mono font-semibold uppercase">{health.status}</span>.
+                  <div>
+                    <span className="font-semibold">
+                      {health.database === 'connected' ? 'Backend & Database Online:' : 'Backend Online (Database Degraded):'}
+                    </span>{' '}
+                    {health.service} v{health.version} ({health.environment}) responded with status{' '}
+                    <span className="font-mono font-semibold uppercase">{health.status}</span>.
+                  </div>
+                  {health.database_detail && (
+                    <p className="mt-1 text-xs opacity-90">{health.database_detail}</p>
+                  )}
                 </div>
               </div>
 
@@ -147,10 +162,17 @@ export function SystemStatusPage() {
 
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
                   <dt className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-500">
-                    <Database className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                    <Database
+                      className={`h-4 w-4 ${
+                        health.database === 'connected' ? 'text-emerald-600' : 'text-amber-600'
+                      }`}
+                      aria-hidden="true"
+                    />
                     PostgreSQL Layer
                   </dt>
-                  <dd className="mt-2 text-sm font-semibold text-slate-900">{health.database}</dd>
+                  <dd className="mt-2 font-mono text-sm font-semibold text-slate-900">
+                    {health.database}
+                  </dd>
                 </div>
 
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">

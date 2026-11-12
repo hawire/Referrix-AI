@@ -1,10 +1,26 @@
 """FastAPI application entrypoint for Referrix AI."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
+from app.db.session import dispose_engine, init_engine
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Manage database engine initialization and graceful shutdown."""
+    settings = get_settings()
+    if settings.is_database_configured:
+        init_engine(settings)
+    try:
+        yield
+    finally:
+        dispose_engine()
 
 
 def create_application() -> FastAPI:
@@ -17,6 +33,7 @@ def create_application() -> FastAPI:
         description="AI-powered multi-hospital patient referral coordination platform.",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=lifespan,
     )
 
     application.add_middleware(
