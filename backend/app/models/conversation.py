@@ -4,16 +4,18 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 import uuid
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from app.models.enums import (
     CONVERSATION_STATUS_ENUM,
+    DRAFT_EXTRACTION_STATUS_ENUM,
     MESSAGE_ROLE_ENUM,
     URGENCY_LEVEL_ENUM,
     ConversationStatus,
+    DraftExtractionStatus,
     MessageRole,
     UrgencyLevel,
 )
@@ -64,6 +66,11 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
         order_by="ConversationMessage.sequence_number",
     )
+    memory: Mapped["ConversationMemory | None"] = relationship(
+        back_populates="conversation",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
     referral_draft: Mapped["ReferralDraft | None"] = relationship(
         back_populates="conversation",
         uselist=False,
@@ -108,16 +115,37 @@ class ConversationMessage(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     sender_user: Mapped["User | None"] = relationship()
 
 
-class ReferralDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """Structured clinical referral state extracted and validated for a conversation."""
+class ConversationMemory(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Persisted rolling conversation memory summary and context watermark."""
 
-    __tablename__ = "referral_drafts"
+    __tablename__ = "conversation_memories"
 
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("conversations.id", ondelete="CASCADE"),
         unique=True,
         nullable=False,
+        index=True,
+    )
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summarized_until_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    summarized_message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    memory_token_estimate: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    conversation: Mapped["Conversation"] = relationship(back_populates="memory")
+
+
+class ReferralDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Structured clinical referral state extracted and validated for a conversation."""
+
+    __tablename__ = "referral_drafts"
+
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=True,
         index=True,
     )
     referring_hospital_id: Mapped[uuid.UUID] = mapped_column(
@@ -146,17 +174,53 @@ class ReferralDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
         index=True,
     )
+    destination_hospital_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("hospitals.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     required_resources: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
+    extraction_status: Mapped[DraftExtractionStatus] = mapped_column(
+        DRAFT_EXTRACTION_STATUS_ENUM,
+        nullable=False,
+        default=DraftExtractionStatus.PENDING,
+        server_default=DraftExtractionStatus.PENDING.value,
+        index=True,
+    )
     extracted_data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    original_extracted_data: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
     missing_fields: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    conflicting_fields: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     validation_errors: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    last_extracted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_extracted_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    draft_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
     is_validated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     liaison_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    conversation: Mapped["Conversation"] = relationship(back_populates="referral_draft")
-    referring_hospital: Mapped["Hospital"] = relationship()
+    conversation: Mapped["Conversation | None"] = relationship(back_populates="referral_draft")
+    referring_hospital: Mapped["Hospital"] = relationship(foreign_keys=[referring_hospital_id])
+    destination_hospital: Mapped["Hospital | None"] = relationship(
+        foreign_keys=[destination_hospital_id]
+    )
     created_by_user: Mapped["User"] = relationship()
     required_specialty: Mapped["Specialty | None"] = relationship()
     referral: Mapped["Referral | None"] = relationship(back_populates="draft", uselist=False)

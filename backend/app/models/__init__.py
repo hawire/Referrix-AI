@@ -1,13 +1,19 @@
 """Normalized SQLAlchemy ORM models registered with Base.metadata."""
 
 from app.db.base import Base
-from app.models.conversation import Conversation, ConversationMessage, ReferralDraft
+from app.models.conversation import (
+    Conversation,
+    ConversationMemory,
+    ConversationMessage,
+    ReferralDraft,
+)
 from app.models.coordination import Appointment, Transfer
 from app.models.enums import (
     AppointmentStatus,
     ConversationStatus,
     DataOrigin,
     DestinationAttemptStatus,
+    DraftExtractionStatus,
     LiaisonRole,
     MessageRole,
     ReferralDecision,
@@ -35,10 +41,12 @@ __all__ = [
     "AppointmentStatus",
     "AuditLog",
     "Conversation",
+    "ConversationMemory",
     "ConversationMessage",
     "ConversationStatus",
     "DataOrigin",
     "DestinationAttemptStatus",
+    "DraftExtractionStatus",
     "Hospital",
     "HospitalDepartment",
     "HospitalLiaisonAssignment",

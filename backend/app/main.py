@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.security import validate_jwt_configuration
+from app.core.security_middleware import SecurityHeadersMiddleware
 from app.db.session import dispose_engine, init_engine
 
 
@@ -18,6 +19,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     if settings.is_production:
         validate_jwt_configuration(settings)
+        if not settings.has_secure_cors_for_production:
+            raise ValueError(
+                "CORS_ORIGINS must specify explicit https:// origins (no wildcards or localhost) in production."
+            )
     if settings.is_database_configured:
         init_engine(settings)
     try:
@@ -39,6 +44,7 @@ def create_application() -> FastAPI:
         lifespan=lifespan,
     )
 
+    application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,

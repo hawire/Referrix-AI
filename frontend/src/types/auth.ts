@@ -14,6 +14,15 @@ export interface HospitalSummary {
   data_origin: DataOrigin;
 }
 
+export interface DepartmentSummary {
+  id: string;
+  hospital_id: string;
+  specialty_id: string | null;
+  name: string;
+  code: string | null;
+  is_active: boolean;
+}
+
 export interface LiaisonAssignment {
   id: string;
   user_id: string;
@@ -22,8 +31,12 @@ export interface LiaisonAssignment {
   liaison_role: LiaisonRole;
   is_primary: boolean;
   is_active: boolean;
+  assigned_by_user_id?: string | null;
   assigned_at: string;
+  created_at?: string | null;
+  updated_at?: string | null;
   hospital: HospitalSummary | null;
+  department?: DepartmentSummary | null;
 }
 
 export interface UserProfile {

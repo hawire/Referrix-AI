@@ -27,20 +27,20 @@ const MILESTONE_SUMMARY = [
   {
     phase: 'Phase 3',
     title: 'Authentication & Super Admin',
-    status: 'Active',
+    status: 'Completed',
     description: 'Argon2id hashing, JWT authentication, RBAC & hospital isolation, and Super Admin governance shell.',
   },
   {
     phase: 'Phase 4–5',
     title: 'Hospital Registry & Liaison Dashboards',
-    status: 'Planned',
+    status: 'Completed',
     description: 'Hospital/department CRUD, liaison account UI, and role-scoped Referring & Receiving workspaces.',
   },
   {
     phase: 'Phase 6–12',
-    title: 'OpenAI Coordination & 16-Stage Referral Lifecycle',
-    status: 'Planned',
-    description: 'Conversational intake, structured validation, document generation, verified resource matching, and transfers.',
+    title: 'OpenAI Extraction & Complete Referral Lifecycle',
+    status: 'Active',
+    description: 'Conversational intake, OpenAI structured extraction, A4 PDF generation, verified resource matching, submission, alternative routing, appointments, transfers, and notifications.',
   },
 ];
 

@@ -2,11 +2,11 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
-from app.api.deps import require_super_admin
+from app.api.deps import extract_request_audit_context, require_super_admin
 from app.db.session import get_db
 from app.models.enums import UserRole
 from app.models.governance import AuditLog
@@ -24,20 +24,30 @@ from app.schemas.user import (
     CreateLiaisonUserRequest,
     UpdateAccountStatusRequest,
     UpdateAssignmentStatusRequest,
+    UpdateLiaisonAssignmentRequest,
+    UpdateLiaisonUserRequest,
 )
 from app.services.user_service import (
     AssignmentConflictError,
     AssignmentNotFoundError,
     DepartmentNotFoundError,
     HospitalNotFoundError,
+    InactiveDepartmentError,
+    InactiveHospitalError,
+    RoleModificationNotAllowedError,
     SelfDeactivationError,
     UserAlreadyExistsError,
     UserNotFoundError,
     assign_liaison_responsibility,
     assign_user_to_hospital,
     create_liaison_user,
+    get_user_detail,
+    list_user_assignments,
+    list_users_filtered,
     set_assignment_active_status,
     set_user_active_status,
+    update_liaison_assignment,
+    update_liaison_user,
 )
 
 router = APIRouter(prefix="/admin", tags=["super-admin"])
@@ -104,31 +114,31 @@ def get_admin_overview(
     )
 
 
-@router.get("/users", response_model=list[UserProfileResponse], summary="List platform users")
+@router.get(
+    "/users",
+    response_model=list[UserProfileResponse],
+    summary="List and filter platform users and hospital liaisons",
+)
 def list_users(
+    q: str | None = Query(default=None, max_length=120),
     role: UserRole | None = Query(default=None),
     is_active: bool | None = Query(default=None),
     hospital_id: uuid.UUID | None = Query(default=None),
+    liaisons_only: bool = Query(default=False),
+    include_inactive_assignments: bool = Query(default=False),
     _: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> list[UserProfileResponse]:
-    """List users with optional role, active-status, and hospital filters."""
-    stmt = (
-        select(User)
-        .options(
-            selectinload(User.primary_hospital),
-            selectinload(User.liaison_assignments).selectinload(HospitalLiaisonAssignment.hospital),
-        )
-        .order_by(User.created_at.desc())
+    """List users/liaisons filtered by search query, role, account status, or assigned hospital."""
+    users = list_users_filtered(
+        db,
+        q=q,
+        role=role,
+        is_active=is_active,
+        hospital_id=hospital_id,
+        liaisons_only=liaisons_only,
+        include_inactive_assignments=include_inactive_assignments,
     )
-    if role is not None:
-        stmt = stmt.where(User.role == role)
-    if is_active is not None:
-        stmt = stmt.where(User.is_active.is_(is_active))
-    if hospital_id is not None:
-        stmt = stmt.where(User.primary_hospital_id == hospital_id)
-
-    users = db.scalars(stmt).all()
     return [UserProfileResponse.model_validate(u) for u in users]
 
 
@@ -140,16 +150,83 @@ def list_users(
 )
 def create_user(
     payload: CreateLiaisonUserRequest,
+    request: Request,
     actor: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> UserProfileResponse:
     """Create a Referring or Receiving Liaison user account (Super Admin only)."""
+    client_ip, user_agent = extract_request_audit_context(request)
     try:
-        user = create_liaison_user(db, actor=actor, payload=payload)
+        user = create_liaison_user(
+            db,
+            actor=actor,
+            payload=payload,
+            ip_address=client_ip,
+            user_agent=user_agent,
+        )
     except UserAlreadyExistsError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except HospitalNotFoundError as exc:
+    except (InactiveHospitalError, InactiveDepartmentError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (HospitalNotFoundError, DepartmentNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return UserProfileResponse.model_validate(user)
+
+
+@router.get(
+    "/users/{user_id}",
+    response_model=UserProfileResponse,
+    summary="Retrieve detailed user or liaison profile",
+)
+def get_user(
+    user_id: uuid.UUID,
+    _: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> UserProfileResponse:
+    """Return full liaison/user profile including primary hospital and assignment history."""
+    try:
+        user = get_user_detail(db, user_id=user_id)
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return UserProfileResponse.model_validate(user)
+
+
+@router.patch(
+    "/users/{user_id}",
+    response_model=UserProfileResponse,
+    summary="Update liaison profile details and role",
+)
+def update_user(
+    user_id: uuid.UUID,
+    payload: UpdateLiaisonUserRequest,
+    request: Request,
+    actor: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> UserProfileResponse:
+    """Update a liaison account's name, email, phone, or liaison role (Super Admin only)."""
+    client_ip, user_agent = extract_request_audit_context(request)
+    try:
+        user = update_liaison_user(
+            db,
+            actor=actor,
+            user_id=user_id,
+            payload=payload,
+            ip_address=client_ip,
+            user_agent=user_agent,
+        )
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except UserAlreadyExistsError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RoleModificationNotAllowedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
     return UserProfileResponse.model_validate(user)
 
@@ -157,21 +234,32 @@ def create_user(
 @router.patch(
     "/users/{user_id}/hospital",
     response_model=UserProfileResponse,
-    summary="Assign a user to a hospital",
+    summary="Set or clear a user's primary hospital",
 )
 def update_user_hospital(
     user_id: uuid.UUID,
     payload: AssignHospitalRequest,
+    request: Request,
     actor: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> UserProfileResponse:
-    """Assign or clear a user's primary hospital."""
+    """Assign, switch, or clear a liaison's primary hospital consistently."""
+    client_ip, user_agent = extract_request_audit_context(request)
     try:
         user = assign_user_to_hospital(
-            db, actor=actor, user_id=user_id, hospital_id=payload.hospital_id
+            db,
+            actor=actor,
+            user_id=user_id,
+            hospital_id=payload.hospital_id,
+            ip_address=client_ip,
+            user_agent=user_agent,
         )
     except (UserNotFoundError, HospitalNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (InactiveHospitalError, AssignmentConflictError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return UserProfileResponse.model_validate(user)
 
@@ -184,13 +272,20 @@ def update_user_hospital(
 def update_user_status(
     user_id: uuid.UUID,
     payload: UpdateAccountStatusRequest,
+    request: Request,
     actor: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> UserProfileResponse:
     """Enable or disable a user account."""
+    client_ip, user_agent = extract_request_audit_context(request)
     try:
         user = set_user_active_status(
-            db, actor=actor, user_id=user_id, is_active=payload.is_active
+            db,
+            actor=actor,
+            user_id=user_id,
+            is_active=payload.is_active,
+            ip_address=client_ip,
+            user_agent=user_agent,
         )
     except UserNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -198,6 +293,32 @@ def update_user_status(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return UserProfileResponse.model_validate(user)
+
+
+@router.get(
+    "/users/{user_id}/assignments",
+    response_model=list[LiaisonAssignmentResponse],
+    summary="Retrieve all hospital assignments for a liaison",
+)
+def get_user_assignments(
+    user_id: uuid.UUID,
+    is_active: bool | None = Query(default=None),
+    hospital_id: uuid.UUID | None = Query(default=None),
+    _: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> list[LiaisonAssignmentResponse]:
+    """Return active and historical hospital liaison assignments for a user."""
+    try:
+        assignments = list_user_assignments(
+            db,
+            user_id=user_id,
+            is_active=is_active,
+            hospital_id=hospital_id,
+        )
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return [LiaisonAssignmentResponse.model_validate(item) for item in assignments]
 
 
 @router.post(
@@ -209,20 +330,63 @@ def update_user_status(
 def create_liaison_assignment(
     user_id: uuid.UUID,
     payload: CreateLiaisonAssignmentRequest,
+    request: Request,
     actor: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> LiaisonAssignmentResponse:
     """Create a hospital liaison responsibility record for a liaison user."""
+    client_ip, user_agent = extract_request_audit_context(request)
     try:
         assignment = assign_liaison_responsibility(
-            db, actor=actor, user_id=user_id, payload=payload
+            db,
+            actor=actor,
+            user_id=user_id,
+            payload=payload,
+            ip_address=client_ip,
+            user_agent=user_agent,
         )
     except (UserNotFoundError, HospitalNotFoundError, DepartmentNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except AssignmentConflictError as exc:
+    except (AssignmentConflictError, InactiveHospitalError, InactiveDepartmentError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return LiaisonAssignmentResponse.model_validate(assignment)
+
+
+@router.patch(
+    "/assignments/{assignment_id}",
+    response_model=LiaisonAssignmentResponse,
+    summary="Update a hospital liaison assignment",
+)
+def update_assignment(
+    assignment_id: uuid.UUID,
+    payload: UpdateLiaisonAssignmentRequest,
+    request: Request,
+    actor: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+) -> LiaisonAssignmentResponse:
+    """Modify hospital, department, liaison role, primary designation, or status."""
+    client_ip, user_agent = extract_request_audit_context(request)
+    try:
+        assignment = update_liaison_assignment(
+            db,
+            actor=actor,
+            assignment_id=assignment_id,
+            payload=payload,
+            ip_address=client_ip,
+            user_agent=user_agent,
+        )
+    except (AssignmentNotFoundError, HospitalNotFoundError, DepartmentNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (AssignmentConflictError, InactiveHospitalError, InactiveDepartmentError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
     return LiaisonAssignmentResponse.model_validate(assignment)
 
@@ -235,16 +399,25 @@ def create_liaison_assignment(
 def update_assignment_status(
     assignment_id: uuid.UUID,
     payload: UpdateAssignmentStatusRequest,
+    request: Request,
     actor: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> LiaisonAssignmentResponse:
     """Enable or disable a specific hospital liaison assignment."""
+    client_ip, user_agent = extract_request_audit_context(request)
     try:
         assignment = set_assignment_active_status(
-            db, actor=actor, assignment_id=assignment_id, is_active=payload.is_active
+            db,
+            actor=actor,
+            assignment_id=assignment_id,
+            is_active=payload.is_active,
+            ip_address=client_ip,
+            user_agent=user_agent,
         )
-    except AssignmentNotFoundError as exc:
+    except (AssignmentNotFoundError, HospitalNotFoundError, DepartmentNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (InactiveHospitalError, InactiveDepartmentError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     return LiaisonAssignmentResponse.model_validate(assignment)
 

@@ -37,6 +37,9 @@ def authenticate_user(
         .options(
             selectinload(User.primary_hospital),
             selectinload(User.liaison_assignments).selectinload(HospitalLiaisonAssignment.hospital),
+            selectinload(User.liaison_assignments).selectinload(
+                HospitalLiaisonAssignment.department
+            ),
         )
         .where(func.lower(User.email) == normalized_email)
     )

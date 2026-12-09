@@ -189,6 +189,7 @@ class ReferralDestinationAttempt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     match_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
     match_rationale: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    change_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active_attempt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -234,6 +235,8 @@ class ReferralDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     structured_content: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     storage_relative_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_draft_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    file_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     generated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),

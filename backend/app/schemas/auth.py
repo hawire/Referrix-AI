@@ -7,6 +7,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models.enums import DataOrigin, LiaisonRole, UserRole
+from app.schemas.department import DepartmentSummary
 
 
 class HospitalSummary(BaseModel):
@@ -37,8 +38,12 @@ class LiaisonAssignmentResponse(BaseModel):
     liaison_role: LiaisonRole
     is_primary: bool
     is_active: bool
+    assigned_by_user_id: uuid.UUID | None = None
     assigned_at: datetime
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
     hospital: HospitalSummary | None = None
+    department: DepartmentSummary | None = None
 
 
 class UserProfileResponse(BaseModel):

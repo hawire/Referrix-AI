@@ -60,6 +60,16 @@ class VerificationStatus(str, enum.Enum):
     STALE = "STALE"
 
 
+class DraftExtractionStatus(str, enum.Enum):
+    """Lifecycle state of structured AI extraction and human verification on a referral draft."""
+
+    PENDING = "PENDING"
+    EXTRACTED = "EXTRACTED"
+    NEEDS_VERIFICATION = "NEEDS_VERIFICATION"
+    HAS_CONFLICTS = "HAS_CONFLICTS"
+    HUMAN_VERIFIED = "HUMAN_VERIFIED"
+
+
 class ConversationStatus(str, enum.Enum):
     """State of an AI referral conversation thread."""
 
@@ -170,6 +180,12 @@ VERIFICATION_STATUS_ENUM = SAEnum(
 )
 CONVERSATION_STATUS_ENUM = SAEnum(
     ConversationStatus, name="conversation_status", native_enum=True, validate_strings=True
+)
+DRAFT_EXTRACTION_STATUS_ENUM = SAEnum(
+    DraftExtractionStatus,
+    name="draft_extraction_status",
+    native_enum=True,
+    validate_strings=True,
 )
 MESSAGE_ROLE_ENUM = SAEnum(MessageRole, name="message_role", native_enum=True, validate_strings=True)
 URGENCY_LEVEL_ENUM = SAEnum(UrgencyLevel, name="urgency_level", native_enum=True, validate_strings=True)

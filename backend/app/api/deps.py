@@ -3,7 +3,7 @@
 from collections.abc import Callable
 import uuid
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -121,3 +121,10 @@ def verify_hospital_access(
             detail="Hospital not found.",
         )
     return hospital
+
+
+def extract_request_audit_context(request: Request) -> tuple[str | None, str | None]:
+    """Return client IP address and User-Agent string for audit log enrichment."""
+    client_ip = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    return client_ip, user_agent

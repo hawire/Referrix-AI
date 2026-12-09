@@ -2,15 +2,20 @@ import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  Bell,
   BotMessageSquare,
   Building2,
   ClipboardCheck,
+  ClipboardList,
+  Database,
+  FilePlus2,
   History,
   LayoutDashboard,
   LogIn,
   LogOut,
   Menu,
   ShieldCheck,
+  Stethoscope,
   Users,
   X,
 } from 'lucide-react';
@@ -40,28 +45,40 @@ function getNavItemsForRole(role: UserRole | null): NavItem[] {
   if (role === 'SUPER_ADMIN') {
     return [
       { label: 'Network Overview', to: '/admin', icon: LayoutDashboard, end: true },
-      { label: 'Hospital Management', to: '/admin/hospitals', icon: Building2, phaseLabel: 'Phase 4' },
-      { label: 'Liaison Management', to: '/admin/liaisons', icon: Users, phaseLabel: 'Phase 4' },
+      { label: 'Hospital Management', to: '/admin/hospitals', icon: Building2 },
+      { label: 'Specialty Catalog', to: '/admin/specialties', icon: Stethoscope },
+      { label: 'Liaison Management', to: '/admin/liaisons', icon: Users },
       { label: 'System Activity', to: '/admin/activity', icon: History },
+      { label: 'Notifications', to: '/notifications', icon: Bell },
       { label: 'System Health', to: '/health', icon: Activity },
     ];
   }
   if (role === 'REFERRING_LIAISON') {
     return [
-      { label: 'Referring Workspace', to: '/referring', icon: LayoutDashboard, end: true },
+      { label: 'Referring Dashboard', to: '/referring', icon: LayoutDashboard, end: true },
+      { label: 'Create Referral', to: '/referring/create', icon: FilePlus2 },
       {
         label: 'AI Referral Assistant',
-        to: '#ai-assistant',
+        to: '/referring/assistant',
         icon: BotMessageSquare,
-        phaseLabel: 'Phase 6',
-        disabled: true,
+        phaseLabel: 'Optional',
       },
+      { label: 'Outgoing Referrals', to: '/referring/referrals', icon: ClipboardList },
+      { label: 'Notifications', to: '/notifications', icon: Bell },
       { label: 'System Health', to: '/health', icon: Activity },
     ];
   }
   if (role === 'RECEIVING_LIAISON') {
     return [
-      { label: 'Receiving Workspace', to: '/receiving', icon: ClipboardCheck, end: true },
+      { label: 'Receiving Dashboard', to: '/receiving', icon: ClipboardCheck, end: true },
+      {
+        label: 'AI Intake Assistant',
+        to: '/receiving/assistant',
+        icon: BotMessageSquare,
+      },
+      { label: 'Incoming Referrals', to: '/receiving/referrals', icon: ClipboardList },
+      { label: 'Hospital Resources', to: '/receiving/resources', icon: Database },
+      { label: 'Notifications', to: '/notifications', icon: Bell },
       { label: 'System Health', to: '/health', icon: Activity },
     ];
   }

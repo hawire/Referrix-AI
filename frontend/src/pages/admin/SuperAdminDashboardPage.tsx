@@ -159,8 +159,8 @@ export function SuperAdminDashboardPage() {
             >
               <div className="flex items-center justify-between">
                 <Building2 className="h-5 w-5 text-clinical-700" aria-hidden="true" />
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                  Phase 4
+                <span className="rounded-full bg-clinical-50 px-2.5 py-0.5 text-[11px] font-medium text-clinical-800">
+                  Manage
                 </span>
               </div>
               <h2 className="mt-3 text-sm font-semibold text-slate-900">Hospital Management</h2>
@@ -168,7 +168,7 @@ export function SuperAdminDashboardPage() {
                 Register facilities, departments, specialties, and operational status.
               </p>
               <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-clinical-700 group-hover:underline">
-                Open placeholder <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                Manage hospitals <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
             </Link>
 
@@ -178,8 +178,8 @@ export function SuperAdminDashboardPage() {
             >
               <div className="flex items-center justify-between">
                 <Users className="h-5 w-5 text-clinical-700" aria-hidden="true" />
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                  Phase 4
+                <span className="rounded-full bg-clinical-50 px-2.5 py-0.5 text-[11px] font-medium text-clinical-800">
+                  Manage
                 </span>
               </div>
               <h2 className="mt-3 text-sm font-semibold text-slate-900">Liaison Management</h2>
@@ -187,7 +187,7 @@ export function SuperAdminDashboardPage() {
                 Provision liaison accounts, hospital assignments, and activation state.
               </p>
               <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-clinical-700 group-hover:underline">
-                Open placeholder <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                Manage liaisons <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
             </Link>
 
