@@ -57,6 +57,8 @@ def post_provider_json(
     timeout_seconds: float,
     api_key: str,
     transport: httpx.BaseTransport | None = None,
+    provider_label: str = "OpenAI",
+    key_env_hint: str = "OPENAI_API_KEY",
 ) -> dict[str, Any]:
     """POST JSON payload to an AI provider endpoint with uniform timeouts, safe logging, and redaction."""
     timeout = httpx.Timeout(
@@ -71,7 +73,8 @@ def post_provider_json(
             response = client.post(endpoint, headers=headers, json=body)
     except httpx.TimeoutException as exc:
         logger.warning(
-            "OpenAI HTTP timeout endpoint=%s timeout_seconds=%s",
+            "%s HTTP timeout endpoint=%s timeout_seconds=%s",
+            provider_label,
             endpoint,
             timeout_seconds,
         )
@@ -81,7 +84,8 @@ def post_provider_json(
     except httpx.HTTPError as exc:
         sanitized = sanitize_provider_error_text(str(exc), (api_key,))
         logger.warning(
-            "OpenAI HTTP connectivity error endpoint=%s exc_type=%s detail=%s",
+            "%s HTTP connectivity error endpoint=%s exc_type=%s detail=%s",
+            provider_label,
             endpoint,
             exc.__class__.__name__,
             sanitized or "network error",
@@ -99,35 +103,45 @@ def post_provider_json(
             *( [f"code={error_code}"] if error_code else [] ),
         ]
         meta_label = ", ".join(meta_parts)
+        lowered_err = f"{error_type or ''} {error_code or ''} {sanitized_msg}".lower()
 
-        if response.status_code in {401, 403}:
+        if response.status_code in {401, 403} or (
+            response.status_code == 400
+            and ("api key not valid" in lowered_err or "api_key_invalid" in lowered_err)
+        ):
             logger.error(
-                "OpenAI authentication failed status=%s error_type=%s error_code=%s endpoint=%s",
+                "%s authentication failed status=%s error_type=%s error_code=%s endpoint=%s",
+                provider_label,
                 response.status_code,
                 error_type or "unknown",
                 error_code or "unknown",
                 endpoint,
             )
             raise AIProviderAuthenticationError(
-                f"AI provider authentication failed ({meta_label}). Verify OPENAI_API_KEY in backend/.env."
+                f"AI provider authentication failed ({meta_label}). Verify {key_env_hint} in backend/.env."
             )
 
         if response.status_code == 429:
-            lowered_429 = f"{error_type or ''} {error_code or ''} {sanitized_msg}".lower()
-            if "insufficient_quota" in lowered_429 or "exceeded your current quota" in lowered_429:
+            if (
+                "insufficient_quota" in lowered_err
+                or "exceeded your current quota" in lowered_err
+                or "billing" in lowered_err
+            ):
                 logger.error(
-                    "OpenAI quota exceeded status=429 error_type=%s error_code=%s endpoint=%s",
+                    "%s quota exceeded status=429 error_type=%s error_code=%s endpoint=%s",
+                    provider_label,
                     error_type or "unknown",
                     error_code or "unknown",
                     endpoint,
                 )
                 raise AIProviderQuotaError(
-                    f"AI provider quota or billing limit exceeded ({meta_label}). Check OpenAI account credits."
+                    f"AI provider quota or billing limit exceeded ({meta_label}). Check {provider_label} account credits."
                 )
 
             retry_after = parse_retry_after_seconds(response.headers.get("Retry-After"))
             logger.warning(
-                "OpenAI rate limit status=429 error_type=%s error_code=%s retry_after=%s endpoint=%s",
+                "%s rate limit status=429 error_type=%s error_code=%s retry_after=%s endpoint=%s",
+                provider_label,
                 error_type or "unknown",
                 error_code or "unknown",
                 retry_after,
@@ -141,9 +155,10 @@ def post_provider_json(
                 )
             raise AIProviderRateLimitError(detail, retry_after_seconds=retry_after)
 
-        if response.status_code == 404 or error_code == "model_not_found":
+        if response.status_code == 404 or error_code in {"model_not_found", "NOT_FOUND"}:
             logger.error(
-                "OpenAI model or endpoint error status=%s error_type=%s error_code=%s endpoint=%s",
+                "%s model or endpoint error status=%s error_type=%s error_code=%s endpoint=%s",
+                provider_label,
                 response.status_code,
                 error_type or "unknown",
                 error_code or "unknown",
@@ -156,7 +171,8 @@ def post_provider_json(
 
         lowered = f"{error_code or ''} {sanitized_msg}".lower()
         logger.warning(
-            "OpenAI HTTP error status=%s error_type=%s error_code=%s endpoint=%s reason=%s",
+            "%s HTTP error status=%s error_type=%s error_code=%s endpoint=%s reason=%s",
+            provider_label,
             response.status_code,
             error_type or "unknown",
             error_code or "unknown",
@@ -176,13 +192,13 @@ def post_provider_json(
     try:
         loaded = response.json()
     except ValueError as exc:
-        logger.warning("OpenAI HTTP invalid JSON body endpoint=%s", endpoint)
+        logger.warning("%s HTTP invalid JSON body endpoint=%s", provider_label, endpoint)
         raise AIProviderResponseError(
             "The AI provider returned non-JSON response content."
         ) from exc
 
     if not isinstance(loaded, dict):
-        logger.warning("OpenAI HTTP non-object JSON body endpoint=%s", endpoint)
+        logger.warning("%s HTTP non-object JSON body endpoint=%s", provider_label, endpoint)
         raise AIProviderResponseError(
             "The AI provider response must be a JSON object."
         )

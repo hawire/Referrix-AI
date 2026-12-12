@@ -29,6 +29,7 @@ from app.services.ai.factory import (
     get_ai_provider_status,
     get_extraction_provider_status,
 )
+from app.services.ai.gemini_provider import GeminiProvider
 from app.services.ai.openai_provider import OpenAIChatProvider
 
 __all__ = [
@@ -50,6 +51,7 @@ __all__ = [
     "AIStructuredCompletionRequest",
     "AIStructuredCompletionResponse",
     "AITokenUsage",
+    "GeminiProvider",
     "OpenAIChatProvider",
     "create_ai_provider",
     "create_extraction_provider",

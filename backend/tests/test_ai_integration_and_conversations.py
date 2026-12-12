@@ -46,8 +46,9 @@ from app.services.ai.base import (
     AITokenUsage,
     sanitize_provider_error_text,
 )
-from app.services.ai.diagnostics import run_openai_diagnostics
+from app.services.ai.diagnostics import run_gemini_diagnostics, run_openai_diagnostics
 from app.services.ai.factory import create_ai_provider, get_ai_provider_status
+from app.services.ai.gemini_provider import GeminiProvider
 from app.services.ai.openai_provider import OpenAIChatProvider
 from app.services.user_service import create_initial_super_admin
 
@@ -205,6 +206,39 @@ def test_ai_provider_configuration_and_status_safety() -> None:
     status_ok = get_ai_provider_status(valid)
     assert status_ok.available is True
     assert secret_key not in status_ok.model_dump_json()
+
+    # Restored Gemini provider configuration resolves natively to Gemini without leaking keys
+    gemini_secret = "AIzaMockGeminiSecretKeyNeverLeak1234567890"
+    gemini_cfg = Settings(
+        _env_file=None,
+        AI_PROVIDER="gemini",
+        AI_EXTRACTION_PROVIDER="gemini",
+        GEMINI_API_KEY=gemini_secret,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+        AI_BASE_URL="https://api.openai.com/v1",
+    )
+    assert gemini_cfg.effective_ai_provider == "gemini"
+    assert gemini_cfg.effective_extraction_provider == "gemini"
+    assert gemini_cfg.effective_ai_model == "gemini-3.5-flash-lite"
+    assert gemini_cfg.effective_extraction_model == "gemini-3.5-flash-lite"
+    assert gemini_cfg.effective_ai_base_url == "https://generativelanguage.googleapis.com/v1beta"
+    assert gemini_cfg.effective_extraction_base_url == "https://generativelanguage.googleapis.com/v1beta"
+    assert gemini_cfg.effective_ai_api_key == gemini_secret
+    assert gemini_cfg.is_ai_configured is True
+    assert gemini_cfg.is_extraction_ai_configured is True
+    gemini_status = get_ai_provider_status(gemini_cfg)
+    assert gemini_status.available is True
+    assert gemini_status.provider == "gemini"
+    assert gemini_secret not in gemini_status.model_dump_json()
+
+    gemini_missing = Settings(
+        _env_file=None,
+        AI_PROVIDER="gemini",
+        GEMINI_API_KEY=None,
+        OPENAI_API_KEY=secret_key,
+    )
+    assert gemini_missing.is_ai_configured is False
+    assert "GEMINI_API_KEY" in (gemini_missing.ai_configuration_issue or "")
 
     redacted = sanitize_provider_error_text(
         f"Authorization: Bearer {secret_key} failed on ?api_key={secret_key}",
@@ -957,3 +991,213 @@ def test_openai_diagnostics_classifications() -> None:
         ),
     )
     assert quota_res.category == "insufficient_quota"
+
+
+def test_gemini_provider_unit_errors_and_diagnostics() -> None:
+    """Verify native Gemini chat adapter, safety checks, HTTP 400 auth redaction, and diagnostics."""
+    gemini_secret = "AIzaMockGeminiConvKeyNeverLeak1234567890"
+    captured_payloads: list[dict] = []
+
+    def unit_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == gemini_secret
+        assert "key=" not in str(request.url)
+        assert request.url.path == "/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        payload = json.loads(request.content.decode("utf-8"))
+        captured_payloads.append(payload)
+        return httpx.Response(
+            200,
+            json={
+                "modelVersion": "gemini-3.5-flash-lite",
+                "responseId": "resp-gemini-1",
+                "candidates": [
+                    {
+                        "index": 0,
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"thought": True, "text": "internal thought"},
+                                {"text": "  Verify vital signs and destination capacity.  "},
+                            ],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 40,
+                    "candidatesTokenCount": 12,
+                    "totalTokenCount": 52,
+                },
+            },
+        )
+
+    client = GeminiProvider(
+        provider_name="gemini",
+        api_key=gemini_secret,
+        model="gemini-3.5-flash-lite",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        timeout_seconds=10.0,
+        transport=httpx.MockTransport(unit_handler),
+    )
+    reply = client.generate_chat_completion(
+        AICompletionRequest(
+            messages=[
+                AIChatTurn(role="system", content="Assist hospital referral liaisons safely."),
+                AIChatTurn(role="user", content="First note"),
+                AIChatTurn(role="assistant", content="Noted."),
+                AIChatTurn(role="user", content="Next steps?"),
+            ],
+            max_tokens=200,
+            temperature=0.2,
+        )
+    )
+    assert reply.provider_name == "gemini"
+    assert reply.model_name == "gemini-3.5-flash-lite"
+    assert reply.content == "Verify vital signs and destination capacity."
+    assert reply.usage is not None and reply.usage.total_tokens == 52
+    assert captured_payloads[0]["system_instruction"]["parts"][0]["text"] == "Assist hospital referral liaisons safely."
+    assert [c["role"] for c in captured_payloads[0]["contents"]] == ["user", "model", "user"]
+
+    # Safety refusal & HTTP 400 invalid key classification
+    with pytest.raises(AIProviderResponseError):
+        GeminiProvider(
+            api_key=gemini_secret,
+            model="gemini-3.5-flash-lite",
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}, "candidates": []})
+            ),
+        ).generate_chat_completion(AICompletionRequest(messages=[AIChatTurn(role="user", content="Hi")]))
+
+    with pytest.raises(AIProviderAuthenticationError) as bad_key_exc:
+        GeminiProvider(
+            api_key=gemini_secret,
+            model="gemini-3.5-flash-lite",
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(
+                    400,
+                    json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": f"API key not valid: {gemini_secret}"}},
+                )
+            ),
+        ).generate_chat_completion(AICompletionRequest(messages=[AIChatTurn(role="user", content="Hi")]))
+    assert gemini_secret not in str(bad_key_exc.value)
+    assert "GEMINI_API_KEY" in str(bad_key_exc.value)
+
+    diag_cfg = Settings(
+        _env_file=None,
+        AI_PROVIDER="gemini",
+        AI_EXTRACTION_PROVIDER="gemini",
+        GEMINI_API_KEY=gemini_secret,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+    )
+    diag_ok = run_gemini_diagnostics(
+        diag_cfg,
+        transport=httpx.MockTransport(
+            lambda r: (
+                httpx.Response(200, json={"name": "models/gemini-3.5-flash-lite"})
+                if r.method == "GET"
+                else httpx.Response(
+                    200,
+                    json={
+                        "modelVersion": "gemini-3.5-flash-lite",
+                        "candidates": [{"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}],
+                    },
+                )
+            )
+        ),
+    )
+    assert diag_ok.category == "ok"
+    assert diag_ok.completion_check_passed is True
+    assert gemini_secret not in diag_ok.model_dump_json()
+
+
+def test_gemini_conversation_message_endpoint(
+    api_client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify /messages persistence and error mapping with Gemini configured."""
+    gemini_secret = "AIzaMockGeminiConvKeyNeverLeak1234567890"
+    diag_cfg = Settings(
+        _env_file=None,
+        AI_PROVIDER="gemini",
+        AI_EXTRACTION_PROVIDER="gemini",
+        GEMINI_API_KEY=gemini_secret,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+    )
+
+    # End-to-end conversation message endpoint with Gemini active
+    admin_token, hospitals = _bootstrap_network(api_client, db_session)
+    tash = hospitals["TASH"]
+    _, ref_token = _create_liaison(
+        api_client,
+        admin_token,
+        email="gemini.msg.ref@referrix-health.org",
+        full_name="Gemini Message Liaison",
+        role="REFERRING_LIAISON",
+        hospital_id=tash.id,
+    )
+    conv_id = api_client.post(
+        "/api/v1/ai/conversations",
+        headers=_auth_header(ref_token),
+        json={"title": "Gemini Conversation Test"},
+    ).json()["id"]
+
+    monkeypatch.setattr("app.api.v1.endpoints.ai_conversations.get_settings", lambda: diag_cfg)
+    real_client = httpx.Client
+    ep_responses: list[httpx.Response | Exception] = [
+        httpx.Response(
+            200,
+            json={
+                "modelVersion": "gemini-3.5-flash-lite",
+                "candidates": [{"content": {"parts": [{"text": "Gemini referral intake checklist ready."}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 8, "totalTokenCount": 28},
+            },
+        ),
+        httpx.Response(
+            429,
+            headers={"Retry-After": "9"},
+            json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Rate limit exceeded"}},
+        ),
+    ]
+
+    def endpoint_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == gemini_secret
+        nxt = ep_responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    monkeypatch.setattr(
+        "app.services.ai._http.httpx.Client",
+        lambda **kwargs: real_client(
+            timeout=kwargs.get("timeout"),
+            transport=httpx.MockTransport(endpoint_handler),
+        ),
+    )
+
+    clinical_note = "Synthetic cardiology consultation note 148/92"
+    with caplog.at_level(logging.WARNING):
+        ok_resp = api_client.post(
+            f"/api/v1/ai/conversations/{conv_id}/messages",
+            headers=_auth_header(ref_token),
+            json={"content": clinical_note},
+        )
+        assert ok_resp.status_code == 201
+        assistant_msg = ok_resp.json()["assistant_message"]
+        assert assistant_msg["content"] == "Gemini referral intake checklist ready."
+        assert assistant_msg["model_name"] == "gemini-3.5-flash-lite"
+        assert assistant_msg["structured_payload"]["provider"] == "gemini"
+        assert assistant_msg["structured_payload"]["is_ai_generated"] is True
+        assert assistant_msg["structured_payload"]["advisory_only"] is True
+
+        rate_resp = api_client.post(
+            f"/api/v1/ai/conversations/{conv_id}/messages",
+            headers=_auth_header(ref_token),
+            json={"content": clinical_note},
+        )
+        assert rate_resp.status_code == 429
+        assert rate_resp.headers.get("retry-after") == "9"
+
+    logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert gemini_secret not in logs
+    assert clinical_note not in logs

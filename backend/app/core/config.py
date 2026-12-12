@@ -8,15 +8,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
 ALLOWED_JWT_ALGORITHMS = frozenset({"HS256", "HS384", "HS512"})
-ALLOWED_AI_PROVIDERS = frozenset({"openai", "openai_compatible"})
+ALLOWED_AI_PROVIDERS = frozenset({"gemini", "openai", "openai_compatible"})
 PLACEHOLDER_SECRET_MARKERS = (
     "replace-with",
     "changeme",
     "your-secret",
     "your-openai",
+    "your-gemini",
+    "your-google",
     "your-api-key",
     "example-secret",
     "sk-example",
+    "aiza-example",
 )
 DEV_SECRET_MARKERS = ("referrix-local-dev",)
 
@@ -47,11 +50,14 @@ class Settings(BaseSettings):
     # AI Provider & Conversation Memory settings (backend-only, never expose keys)
     AI_PROVIDER: str = Field(default="openai")
     AI_API_KEY: str | None = Field(default=None)
+    GEMINI_API_KEY: str | None = Field(default=None)
     OPENAI_API_KEY: str | None = Field(default=None)
     AI_MODEL: str | None = Field(default=None)
+    GEMINI_MODEL: str = Field(default="gemini-3.5-flash-lite")
     OPENAI_MODEL: str = Field(default="gpt-4o-mini")
     AI_BASE_URL: str | None = Field(default=None)
-    AI_EXTRACTION_PROVIDER: str = Field(default="openai")
+    GEMINI_BASE_URL: str | None = Field(default=None)
+    AI_EXTRACTION_PROVIDER: str = Field(default="")
     AI_EXTRACTION_API_KEY: str | None = Field(default=None)
     AI_EXTRACTION_MODEL: str | None = Field(default=None)
     AI_EXTRACTION_BASE_URL: str | None = Field(default=None)
@@ -170,7 +176,7 @@ class Settings(BaseSettings):
         if not model:
             return f"AI model is not configured: set {model_env_hint} in backend/.env."
 
-        if provider in {"openai", "openai_compatible"} and not cls._is_valid_provider_url(base_url):
+        if provider in ALLOWED_AI_PROVIDERS and not cls._is_valid_provider_url(base_url):
             return (
                 f"{base_url_env_var} must be configured with an https:// endpoint "
                 f"(or local http://127.0.0.1 / http://localhost) for {provider}."
@@ -178,42 +184,95 @@ class Settings(BaseSettings):
 
         return None
 
-    @property
-    def effective_ai_provider(self) -> str:
-        """Return normalized configured AI provider identifier."""
-        return (self.AI_PROVIDER or "openai").strip().lower()
-
-    @property
-    def effective_ai_api_key(self) -> str | None:
-        """Resolve the backend-only API key for the configured AI provider."""
-        provider = self.effective_ai_provider
+    def _resolve_provider_api_key(self, provider: str) -> str | None:
+        if provider == "gemini":
+            candidate = (self.GEMINI_API_KEY or "").strip() or (self.AI_API_KEY or "").strip()
+            return candidate or None
         if provider == "openai":
             candidate = (self.OPENAI_API_KEY or "").strip() or (self.AI_API_KEY or "").strip()
             return candidate or None
         candidate = (self.AI_API_KEY or "").strip() or (self.OPENAI_API_KEY or "").strip()
         return candidate or None
 
-    @property
-    def effective_ai_model(self) -> str:
-        """Resolve active model identifier configured for AI completions."""
-        if self.effective_ai_provider == "openai":
+    def _resolve_provider_model(self, provider: str) -> str:
+        if provider == "gemini":
+            return (self.AI_MODEL or "").strip() or (self.GEMINI_MODEL or "").strip() or "gemini-3.5-flash-lite"
+        if provider == "openai":
             return (self.AI_MODEL or "").strip() or (self.OPENAI_MODEL or "").strip() or "gpt-4o-mini"
         return (self.AI_MODEL or "").strip() or (self.OPENAI_MODEL or "").strip()
 
+    def _resolve_provider_base_url(self, provider: str) -> str:
+        configured = (self.AI_BASE_URL or "").strip().rstrip("/")
+        if provider == "gemini":
+            gemini_explicit = (self.GEMINI_BASE_URL or "").strip().rstrip("/")
+            if gemini_explicit:
+                return gemini_explicit
+            if configured:
+                lowered = configured.lower()
+                if "api.openai.com" not in lowered and "/v1beta/openai" not in lowered:
+                    return configured
+            return "https://generativelanguage.googleapis.com/v1beta"
+        if provider == "openai":
+            if configured and "generativelanguage.googleapis.com" not in configured.lower():
+                return configured
+            return "https://api.openai.com/v1"
+        return configured
+
+    @staticmethod
+    def _validation_hints(provider: str, *, extraction: bool = False) -> tuple[str, str, str]:
+        if provider == "gemini":
+            key_hint = (
+                "GEMINI_API_KEY, AI_API_KEY, or AI_EXTRACTION_API_KEY"
+                if extraction
+                else "GEMINI_API_KEY (or AI_API_KEY)"
+            )
+            model_hint = (
+                "GEMINI_MODEL, AI_MODEL, or AI_EXTRACTION_MODEL"
+                if extraction
+                else "GEMINI_MODEL or AI_MODEL"
+            )
+            url_hint = "AI_EXTRACTION_BASE_URL / GEMINI_BASE_URL" if extraction else "GEMINI_BASE_URL / AI_BASE_URL"
+            return key_hint, model_hint, url_hint
+
+        key_hint = (
+            "OPENAI_API_KEY, AI_API_KEY, or AI_EXTRACTION_API_KEY"
+            if extraction
+            else "OPENAI_API_KEY (or AI_API_KEY)"
+        )
+        model_hint = (
+            "OPENAI_MODEL, AI_MODEL, or AI_EXTRACTION_MODEL"
+            if extraction
+            else "OPENAI_MODEL or AI_MODEL"
+        )
+        url_hint = "AI_EXTRACTION_BASE_URL / AI_BASE_URL" if extraction else "AI_BASE_URL"
+        return key_hint, model_hint, url_hint
+
+    @property
+    def effective_ai_provider(self) -> str:
+        """Return normalized configured AI provider identifier."""
+        normalized = (self.AI_PROVIDER or "openai").strip().lower()
+        return normalized or "openai"
+
+    @property
+    def effective_ai_api_key(self) -> str | None:
+        """Resolve the backend-only API key for the configured AI provider."""
+        return self._resolve_provider_api_key(self.effective_ai_provider)
+
+    @property
+    def effective_ai_model(self) -> str:
+        """Resolve active model identifier configured for AI completions."""
+        return self._resolve_provider_model(self.effective_ai_provider)
+
     @property
     def effective_ai_base_url(self) -> str:
-        """Resolve configured OpenAI or OpenAI-compatible provider base URL."""
-        configured = (self.AI_BASE_URL or "").strip().rstrip("/")
-        if configured:
-            return configured
-        if self.effective_ai_provider == "openai":
-            return "https://api.openai.com/v1"
-        return ""
+        """Resolve configured provider API base URL."""
+        return self._resolve_provider_base_url(self.effective_ai_provider)
 
     @property
     def ai_configuration_issue(self) -> str | None:
         """Return a safe configuration validation error when AI is not ready, else None."""
         provider = self.effective_ai_provider
+        key_hint, model_hint, url_hint = self._validation_hints(provider, extraction=False)
         return self._validate_provider_configuration(
             provider=provider,
             raw_provider_setting=self.AI_PROVIDER,
@@ -221,9 +280,9 @@ class Settings(BaseSettings):
             model=self.effective_ai_model,
             base_url=self.effective_ai_base_url,
             provider_env_var="AI_PROVIDER",
-            key_env_hint="OPENAI_API_KEY (or AI_API_KEY)",
-            model_env_hint="OPENAI_MODEL or AI_MODEL",
-            base_url_env_var="AI_BASE_URL",
+            key_env_hint=key_hint,
+            model_env_hint=model_hint,
+            base_url_env_var=url_hint,
         )
 
     @property
@@ -233,16 +292,19 @@ class Settings(BaseSettings):
 
     @property
     def effective_extraction_provider(self) -> str:
-        """Return normalized Phase 7 extraction AI provider (unified OpenAI by default)."""
-        return (self.AI_EXTRACTION_PROVIDER or "").strip().lower() or self.effective_ai_provider
+        """Return normalized extraction AI provider, defaulting to effective_ai_provider."""
+        normalized = (self.AI_EXTRACTION_PROVIDER or "").strip().lower()
+        if not normalized:
+            return self.effective_ai_provider
+        return normalized
 
     @property
     def effective_extraction_api_key(self) -> str | None:
-        """Resolve backend-only OpenAI API key for Phase 7 structured extraction."""
+        """Resolve backend-only API key for Phase 7 structured extraction."""
         explicit = (self.AI_EXTRACTION_API_KEY or "").strip()
         if explicit:
             return explicit
-        return self.effective_ai_api_key
+        return self._resolve_provider_api_key(self.effective_extraction_provider)
 
     @property
     def effective_extraction_model(self) -> str:
@@ -250,35 +312,40 @@ class Settings(BaseSettings):
         explicit = (self.AI_EXTRACTION_MODEL or "").strip()
         if explicit:
             return explicit
-        return self.effective_ai_model
+        return self._resolve_provider_model(self.effective_extraction_provider)
 
     @property
     def effective_extraction_base_url(self) -> str:
         """Resolve endpoint base URL for Phase 7 structured extraction."""
+        provider = self.effective_extraction_provider
         explicit = (self.AI_EXTRACTION_BASE_URL or "").strip().rstrip("/")
+        if provider == "gemini":
+            if explicit and "api.openai.com" not in explicit.lower() and "/v1beta/openai" not in explicit.lower():
+                return explicit
+            return self._resolve_provider_base_url("gemini")
+        if provider == "openai":
+            if explicit and "generativelanguage.googleapis.com" not in explicit.lower():
+                return explicit
+            return self._resolve_provider_base_url("openai")
         if explicit:
             return explicit
-        configured = (self.AI_BASE_URL or "").strip().rstrip("/")
-        if configured:
-            return configured
-        if self.effective_extraction_provider == "openai":
-            return "https://api.openai.com/v1"
-        return self.effective_ai_base_url
+        return self._resolve_provider_base_url(provider)
 
     @property
     def extraction_ai_configuration_issue(self) -> str | None:
         """Return a safe configuration validation error for Phase 7 extraction AI, else None."""
         provider = self.effective_extraction_provider
+        key_hint, model_hint, url_hint = self._validation_hints(provider, extraction=True)
         return self._validate_provider_configuration(
             provider=provider,
-            raw_provider_setting=self.AI_EXTRACTION_PROVIDER,
+            raw_provider_setting=self.AI_EXTRACTION_PROVIDER or self.AI_PROVIDER,
             api_key=self.effective_extraction_api_key,
             model=self.effective_extraction_model,
             base_url=self.effective_extraction_base_url,
             provider_env_var="AI_EXTRACTION_PROVIDER",
-            key_env_hint="OPENAI_API_KEY, AI_API_KEY, or AI_EXTRACTION_API_KEY",
-            model_env_hint="OPENAI_MODEL, AI_MODEL, or AI_EXTRACTION_MODEL",
-            base_url_env_var="AI_EXTRACTION_BASE_URL / AI_BASE_URL",
+            key_env_hint=key_hint,
+            model_env_hint=model_hint,
+            base_url_env_var=url_hint,
         )
 
     @property

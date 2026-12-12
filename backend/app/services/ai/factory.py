@@ -4,6 +4,7 @@ import httpx
 
 from app.core.config import ALLOWED_AI_PROVIDERS, Settings, get_settings
 from app.services.ai.base import AINotConfiguredError, AIProviderClient, AIProviderStatus
+from app.services.ai.gemini_provider import GeminiProvider
 from app.services.ai.openai_provider import OpenAIChatProvider
 
 
@@ -43,6 +44,15 @@ def _instantiate_provider(
     timeout_seconds: float,
     transport: httpx.BaseTransport | None = None,
 ) -> AIProviderClient:
+    if provider == "gemini":
+        return GeminiProvider(
+            provider_name=provider,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            transport=transport,
+        )
     if provider in ALLOWED_AI_PROVIDERS:
         return OpenAIChatProvider(
             provider_name=provider,

@@ -47,6 +47,7 @@ from app.services.ai.factory import (
     create_extraction_provider,
     get_extraction_provider_status,
 )
+from app.services.ai.gemini_provider import GeminiProvider
 from app.services.ai.openai_provider import OpenAIChatProvider
 from app.services.user_service import create_initial_super_admin
 
@@ -1360,4 +1361,177 @@ def test_openai_end_to_end_extraction_pipeline_conflicts_missing_and_pydantic_fa
     assert audit_entry is not None
     assert audit_entry.details is not None
     assert audit_entry.details.get("provider_name") == "openai"
+
+
+def test_gemini_provider_structured_output_and_fallback_unit() -> None:
+    """Verify native Gemini structured extraction (responseJsonSchema + schema-guided fallback)."""
+    gemini_secret = "AIzaMockGeminiExtractSecretKey1234567890"
+    extraction_schema = RawAIExtractionEnvelope.model_json_schema()
+
+    seen_bodies: list[dict] = []
+
+    def fallback_transport(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == gemini_secret
+        assert request.url.path == "/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        body = json.loads(request.content.decode("utf-8"))
+        seen_bodies.append(body)
+        if "responseJsonSchema" in body.get("generationConfig", {}):
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "code": 400,
+                        "status": "INVALID_ARGUMENT",
+                        "message": "The specified schema produces a constraint that has too many states for serving.",
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "modelVersion": "gemini-3.5-flash-lite",
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": json.dumps(_prompt_extraction_payload())}],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 210, "candidatesTokenCount": 140, "totalTokenCount": 350},
+            },
+        )
+
+    gemini_client = GeminiProvider(
+        provider_name="gemini",
+        api_key=gemini_secret,
+        model="gemini-3.5-flash-lite",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        timeout_seconds=10.0,
+        transport=httpx.MockTransport(fallback_transport),
+    )
+    structured_res = gemini_client.generate_structured_completion(
+        AIStructuredCompletionRequest(
+            messages=[
+                AIChatTurn(role="system", content="Extract referral fields strictly."),
+                AIChatTurn(role="user", content="45yo male chest pain BP 150/95 Cardiology"),
+            ],
+            schema_name="referral_information_extraction",
+            json_schema=extraction_schema,
+            max_tokens=1600,
+            temperature=0.0,
+        )
+    )
+    assert structured_res.provider_name == "gemini"
+    assert structured_res.model_name == "gemini-3.5-flash-lite"
+    assert structured_res.structured_mode == "json_object_fallback"
+    assert len(seen_bodies) == 2
+    assert "responseJsonSchema" in seen_bodies[0]["generationConfig"]
+    assert seen_bodies[1]["generationConfig"]["responseMimeType"] == "application/json"
+    assert "responseJsonSchema" not in seen_bodies[1]["generationConfig"]
+
+
+def test_gemini_extraction_endpoint_and_audit(
+    api_client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify full /extract endpoint using Gemini configuration via provider factory."""
+    gemini_secret = "AIzaMockGeminiExtractSecretKey1234567890"
+    admin_token, hospitals, _ = _bootstrap_network(api_client, db_session)
+    tash = hospitals["TASH"]
+    _, ref_token = _create_liaison(
+        api_client,
+        admin_token,
+        email="gemini.e2e.extract@referrix-health.org",
+        full_name="Gemini Extraction Liaison",
+        role="REFERRING_LIAISON",
+        hospital_id=tash.id,
+    )
+    conv_id = api_client.post(
+        "/api/v1/ai/conversations",
+        headers=_auth(ref_token),
+        json={"title": "Gemini Extraction Pipeline Test"},
+    ).json()["id"]
+
+    app.dependency_overrides[get_optional_ai_provider] = lambda: FakeStructuredAIProvider()
+    msg_resp = api_client.post(
+        f"/api/v1/ai/conversations/{conv_id}/messages",
+        headers=_auth(ref_token),
+        json={
+            "content": (
+                "45-year-old male with chest pain for 2 days, BP 150/95, needs Cardiology. "
+                "Later update noted age 47."
+            )
+        },
+    )
+    assert msg_resp.status_code == 201
+    app.dependency_overrides.pop(get_optional_ai_provider, None)
+
+    conflicting_payload = _prompt_extraction_payload()
+    conflicting_payload["patient_identification"]["age"] = {
+        "value": None,
+        "is_conflicting": True,
+        "conflicts": [
+            {"value": "45 years", "source_message_sequences": [1]},
+            {"value": "47 years", "source_message_sequences": [1]},
+        ],
+        "conflict_note": "Conflicting age mentioned (45 vs 47); please verify.",
+        "source_message_sequences": [1],
+        "certainty": "LOW",
+    }
+
+    gemini_settings = Settings(
+        _env_file=None,
+        AI_PROVIDER="gemini",
+        AI_EXTRACTION_PROVIDER="gemini",
+        GEMINI_API_KEY=gemini_secret,
+        GEMINI_MODEL="gemini-3.5-flash-lite",
+    )
+    assert isinstance(create_extraction_provider(gemini_settings), GeminiProvider)
+    monkeypatch.setattr("app.api.v1.endpoints.ai_extraction.get_settings", lambda: gemini_settings)
+    real_httpx_client = httpx.Client
+    monkeypatch.setattr(
+        "app.services.ai._http.httpx.Client",
+        lambda **kwargs: real_httpx_client(
+            timeout=kwargs.get("timeout"),
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(
+                    200,
+                    json={
+                        "modelVersion": "gemini-3.5-flash-lite",
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [{"text": json.dumps(conflicting_payload)}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                    },
+                )
+            ),
+        ),
+    )
+
+    extract_resp = api_client.post(
+        f"/api/v1/ai/conversations/{conv_id}/extract",
+        headers=_auth(ref_token),
+    )
+    assert extract_resp.status_code == 200, extract_resp.text
+    body = extract_resp.json()
+    assert body["last_extracted_model"] == "gemini-3.5-flash-lite"
+    assert body["structured_data"]["patient_identification"]["age"]["verification_status"] == "CONFLICTING"
+    assert body["structured_data"]["patient_identification"]["patient_full_name"]["value"] is None
+    assert "patient_identification.patient_full_name" in body["missing_fields"]
+
+    audit_entry = db_session.scalar(
+        select(AuditLog)
+        .where(AuditLog.action == "REFERRAL_DRAFT_EXTRACTED")
+        .order_by(AuditLog.created_at.desc())
+    )
+    assert audit_entry is not None
+    assert audit_entry.details is not None
+    assert audit_entry.details.get("provider_name") == "gemini"
+
 
