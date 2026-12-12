@@ -57,6 +57,30 @@ const REFERRING_USER: UserProfile = {
   liaison_assignments: [],
 };
 
+const RECEIVING_USER: UserProfile = {
+  id: '00000000-0000-0000-0000-000000000003',
+  email: 'recv@bahrdar-hospital.org',
+  full_name: 'Bahir Dar Receiving Liaison',
+  role: 'RECEIVING_LIAISON',
+  phone: null,
+  primary_hospital_id: '22222222-2222-2222-2222-222222222222',
+  primary_hospital: {
+    id: '22222222-2222-2222-2222-222222222222',
+    code: 'FH-CSH',
+    name: 'Felege Hiwot Comprehensive Specialized Hospital',
+    city: 'Bahir Dar',
+    region: 'Amhara',
+    facility_level: 'Comprehensive Specialized Hospital',
+    is_active: true,
+    is_demo_seed: true,
+    data_origin: 'DEMO_SEED',
+  },
+  is_active: true,
+  last_login_at: '2026-11-12T01:00:00Z',
+  created_at: '2026-11-12T00:00:00Z',
+  liaison_assignments: [],
+};
+
 function renderWithRoute(initialRoute: string) {
   return render(
     <MemoryRouter initialEntries={[initialRoute]}>
@@ -229,5 +253,76 @@ describe('Phase 3 Authentication & Super Admin Shell', () => {
       ).toBeInTheDocument();
     });
     expect(window.localStorage.getItem('referrix_access_token')).toBeNull();
+  });
+
+  it('redirects referring and receiving liaisons to their role dashboards upon sign-in', async () => {
+    const validToken = createFakeJwt(1800);
+    vi.spyOn(authApi, 'loginRequest')
+      .mockResolvedValueOnce({
+        access_token: validToken,
+        token_type: 'bearer',
+        expires_in: 1800,
+        expires_at: '2026-11-12T02:00:00Z',
+        user: REFERRING_USER,
+      })
+      .mockResolvedValueOnce({
+        access_token: validToken,
+        token_type: 'bearer',
+        expires_in: 1800,
+        expires_at: '2026-11-12T02:00:00Z',
+        user: RECEIVING_USER,
+      });
+
+    const user = userEvent.setup();
+    const firstRender = renderWithRoute('/login');
+
+    await user.type(screen.getByLabelText(/Email Address/i), 'gondar@referrix.org');
+    await user.type(screen.getByLabelText(/^Password$/i), 'ValidPass!2026');
+    await user.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Referring Dashboard/i })).toBeInTheDocument();
+    });
+    firstRender.unmount();
+    window.localStorage.clear();
+
+    renderWithRoute('/login');
+    await user.type(screen.getByLabelText(/Email Address/i), 'bahrdar@referrix.org');
+    await user.type(screen.getByLabelText(/^Password$/i), 'ValidPass!2026');
+    await user.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Receiving Dashboard/i })).toBeInTheDocument();
+    });
+  });
+
+  it('distinguishes backend connectivity errors from invalid credential responses on login', async () => {
+    const networkErr = Object.assign(new Error('Network Error'), { isAxiosError: true });
+    const badCredsErr = Object.assign(new Error('Request failed with status code 401'), {
+      isAxiosError: true,
+      response: { status: 401, data: { detail: 'Invalid email or password.' } },
+    });
+
+    vi.spyOn(authApi, 'loginRequest')
+      .mockRejectedValueOnce(networkErr)
+      .mockRejectedValueOnce(badCredsErr);
+
+    const user = userEvent.setup();
+    renderWithRoute('/login');
+
+    await user.type(screen.getByLabelText(/Email Address/i), 'admin@referrix.org');
+    await user.type(screen.getByLabelText(/^Password$/i), 'SomePass!2026');
+    await user.click(screen.getByRole('button', { name: /Sign In/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /Unable to reach the Referrix AI authentication server/i
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: /Sign In/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Invalid email or password.');
+    });
   });
 });

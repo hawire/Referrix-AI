@@ -44,12 +44,22 @@ export function LoginPage() {
       navigate(target, { replace: true });
     } catch (err) {
       if (axios.isAxiosError(err)) {
-        const detail = err.response?.data?.detail;
-        setError(
-          typeof detail === 'string' && detail
-            ? detail
-            : 'Unable to sign in. Please verify your credentials and try again.'
-        );
+        if (!err.response) {
+          setError(
+            'Unable to reach the Referrix AI authentication server. Please verify the backend and database services are running.'
+          );
+          return;
+        }
+        const detail = err.response.data?.detail;
+        if (typeof detail === 'string' && detail.trim()) {
+          setError(detail);
+        } else if (err.response.status >= 500) {
+          setError(
+            'The authentication server encountered an unexpected error. Please check backend and database health.'
+          );
+        } else {
+          setError('Unable to sign in. Please verify your credentials and try again.');
+        }
       } else {
         setError('Unable to reach the authentication service.');
       }
