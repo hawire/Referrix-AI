@@ -60,4 +60,3 @@ class SlidingWindowRateLimiter:
 
 
 login_rate_limiter = SlidingWindowRateLimiter()
-bootstrap_rate_limiter = SlidingWindowRateLimiter()
