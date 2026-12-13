@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     STORAGE_ROOT: str = Field(default="storage")
     AUTH_RATE_LIMIT_MAX_ATTEMPTS: int = Field(default=15, ge=3, le=200)
     AUTH_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=300, ge=30, le=3600)
+    SUPER_ADMIN_BOOTSTRAP_TOKEN: str | None = Field(default=None)
+    BOOTSTRAP_RATE_LIMIT_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=50)
+    BOOTSTRAP_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=300, ge=30, le=3600)
     ETHIO_TELECOM_SMS_ENABLED: bool = False
     ETHIO_TELECOM_SMS_API_URL: str | None = Field(default=None)
     ETHIO_TELECOM_SMS_API_KEY: str | None = Field(default=None)
@@ -377,6 +380,24 @@ class Settings(BaseSettings):
                 for origin in origins
             )
         return True
+
+    @property
+    def effective_super_admin_bootstrap_token(self) -> str | None:
+        """Return validated high-entropy bootstrap token when explicitly configured, else None (fail closed)."""
+        raw = (self.SUPER_ADMIN_BOOTSTRAP_TOKEN or "").strip()
+        if not raw or len(raw) < 32 or len(set(raw)) < 10:
+            return None
+        lowered = raw.lower()
+        if any(marker in lowered for marker in PLACEHOLDER_SECRET_MARKERS):
+            return None
+        if any(marker in lowered for marker in DEV_SECRET_MARKERS):
+            return None
+        return raw
+
+    @property
+    def is_super_admin_bootstrap_enabled(self) -> bool:
+        """Return True only when a strong SUPER_ADMIN_BOOTSTRAP_TOKEN is explicitly configured."""
+        return self.effective_super_admin_bootstrap_token is not None
 
 
 @lru_cache

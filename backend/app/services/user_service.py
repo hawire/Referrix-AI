@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.security import hash_password
@@ -245,14 +245,27 @@ def get_user_detail(session: Session, *, user_id: uuid.UUID) -> User:
     return user
 
 
+_SUPER_ADMIN_INIT_LOCK_KEY = 7483920154829103
+
+
 def create_initial_super_admin(
     session: Session,
     *,
     email: str,
     full_name: str,
     password: str,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
 ) -> User:
-    """Initialize the very first Super Admin account, preventing duplicates."""
+    """Initialize the very first Super Admin account atomically, preventing duplicates."""
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        # Serialize concurrent bootstrap transactions cleanly across pooled/multi-worker requests.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:lock_key)"),
+            {"lock_key": _SUPER_ADMIN_INIT_LOCK_KEY},
+        )
+
     existing_super_admin = session.scalar(
         select(User).where(User.role == UserRole.SUPER_ADMIN)
     )
@@ -298,6 +311,8 @@ def create_initial_super_admin(
         resource_id=str(admin.id),
         outcome="SUCCESS",
         details={"email": admin.email},
+        ip_address=ip_address,
+        user_agent=user_agent,
     )
     return admin
 

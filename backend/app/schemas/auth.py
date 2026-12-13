@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
 from app.models.enums import DataOrigin, LiaisonRole, UserRole
 from app.schemas.department import DepartmentSummary
@@ -85,3 +85,23 @@ class LogoutResponse(BaseModel):
     """Confirmation payload returned after server-audited logout."""
 
     message: str
+
+
+class SuperAdminBootstrapRequest(BaseModel):
+    """Temporary one-time Super Admin bootstrap request (password masked via SecretStr)."""
+
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=255)
+    password: SecretStr
+
+
+class SuperAdminBootstrapResponse(BaseModel):
+    """Non-sensitive confirmation returned after initializing the first Super Admin."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    email: EmailStr
+    full_name: str
+    role: UserRole
+    created_at: datetime

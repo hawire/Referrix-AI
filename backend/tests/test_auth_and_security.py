@@ -1,8 +1,11 @@
 """Comprehensive Phase 3 authentication, RBAC, hospital-scope, and Super Admin security tests."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+import logging
 import os
+import threading
 import uuid
 
 from fastapi.testclient import TestClient
@@ -13,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.init_super_admin import run_cli
+from app.core.security_middleware import bootstrap_rate_limiter
 from app.core.security import (
     InvalidTokenError,
     JwtNotConfiguredError,
@@ -589,4 +593,346 @@ def test_stateless_logout_audits_but_does_not_revoke_existing_jwt(
     # Documented limitation: stateless JWT remains accepted by backend until exp
     post_logout_me = api_client.get("/api/v1/auth/me", headers=_auth_header(token))
     assert post_logout_me.status_code == 200
+
+
+def test_super_admin_bootstrap_security_guards_and_single_creation(
+    test_database_url: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify bootstrap endpoint fails closed, enforces rate limit/token/SecretStr, and cannot mutate accounts."""
+    bootstrap_rate_limiter.reset()
+    dispose_engine()
+
+    active_settings = Settings(
+        _env_file=None,
+        DATABASE_URL=test_database_url,
+        TEST_DATABASE_URL=test_database_url,
+        JWT_SECRET_KEY=TEST_JWT_SECRET,
+        JWT_ALGORITHM="HS256",
+        ACCESS_TOKEN_EXPIRE_MINUTES=30,
+        SUPER_ADMIN_BOOTSTRAP_TOKEN=None,
+        BOOTSTRAP_RATE_LIMIT_MAX_ATTEMPTS=4,
+    )
+    monkeypatch.setattr("app.core.config.get_settings", lambda: active_settings)
+    monkeypatch.setattr("app.core.security.get_settings", lambda: active_settings)
+    monkeypatch.setattr("app.services.auth_service.get_settings", lambda: active_settings)
+    monkeypatch.setattr("app.db.session.get_settings", lambda: active_settings)
+    monkeypatch.setattr("app.api.v1.endpoints.auth.get_settings", lambda: active_settings)
+    init_engine(active_settings)
+
+    client = TestClient(app)
+    secret_password = "BootstrapSuperSecret!2026"
+    payload = {
+        "email": "first.superadmin@referrix-health.org",
+        "full_name": "Initial Super Admin",
+        "password": secret_password,
+    }
+
+    try:
+        # 1. Disabled by default when SUPER_ADMIN_BOOTSTRAP_TOKEN is unset -> 404
+        assert client.post("/api/v1/auth/bootstrap-super-admin", json=payload).status_code == 404
+
+        # 2. Weak or placeholder bootstrap token also fails closed -> 404
+        for bad_cfg_token in (
+            "too-short-token",
+            "replace-with-a-random-minimum-32-character-token",
+            "referrix-local-dev-bootstrap-token-32chars",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ):
+            active_settings = active_settings.model_copy(
+                update={"SUPER_ADMIN_BOOTSTRAP_TOKEN": bad_cfg_token}
+            )
+            assert (
+                client.post(
+                    "/api/v1/auth/bootstrap-super-admin",
+                    headers={"X-Bootstrap-Token": bad_cfg_token},
+                    json=payload,
+                ).status_code
+                == 404
+            )
+
+        # 3. Enable strong high-entropy bootstrap token
+        strong_token = "Boot9#Lm2Pq7Rx4Vz8Wn1Cy5Ht3Kb6Jg!2026"
+        wrong_token = "Wrong9#Lm2Pq7Rx4Vz8Wn1Cy5Ht3Kb6Jg!2026"
+        active_settings = active_settings.model_copy(
+            update={"SUPER_ADMIN_BOOTSTRAP_TOKEN": strong_token}
+        )
+
+        with caplog.at_level(logging.INFO):
+            # Missing header -> 403
+            missing_resp = client.post("/api/v1/auth/bootstrap-super-admin", json=payload)
+            assert missing_resp.status_code == 403
+
+            # Wrong header -> 403 (counts toward bootstrap rate limit)
+            for _ in range(3):
+                bad_resp = client.post(
+                    "/api/v1/auth/bootstrap-super-admin",
+                    headers={"X-Bootstrap-Token": wrong_token},
+                    json=payload,
+                )
+                assert bad_resp.status_code == 403
+
+            # 5th attempt hits BOOTSTRAP_RATE_LIMIT_MAX_ATTEMPTS=4 -> 429
+            throttled_resp = client.post(
+                "/api/v1/auth/bootstrap-super-admin",
+                headers={"X-Bootstrap-Token": strong_token},
+                json=payload,
+            )
+            assert throttled_resp.status_code == 429
+            assert int(throttled_resp.headers["retry-after"]) >= 1
+
+            # Reset limiter, check short password validation never echoes password
+            bootstrap_rate_limiter.reset()
+            short_pw = "Short123"
+            weak_pw_resp = client.post(
+                "/api/v1/auth/bootstrap-super-admin",
+                headers={"X-Bootstrap-Token": strong_token},
+                json={**payload, "password": short_pw},
+            )
+            assert weak_pw_resp.status_code == 422
+            assert short_pw not in weak_pw_resp.text
+
+            # Valid initialization succeeds -> 201
+            ok_resp = client.post(
+                "/api/v1/auth/bootstrap-super-admin",
+                headers={"X-Bootstrap-Token": strong_token},
+                json=payload,
+            )
+            assert ok_resp.status_code == 201, ok_resp.text
+            created = ok_resp.json()
+            assert created["email"] == "first.superadmin@referrix-health.org"
+            assert created["role"] == "SUPER_ADMIN"
+            assert "password" not in created
+            assert "hashed_password" not in created
+            assert strong_token not in ok_resp.text
+
+            # Login with created Super Admin immediately works
+            login_resp = client.post(
+                "/api/v1/auth/login",
+                json={"email": "first.superadmin@referrix-health.org", "password": secret_password},
+            )
+            assert login_resp.status_code == 200
+
+            # Duplicate attempt (even with different email) is blocked -> 409
+            dup_resp = client.post(
+                "/api/v1/auth/bootstrap-super-admin",
+                headers={"X-Bootstrap-Token": strong_token},
+                json={
+                    "email": "second.admin@referrix-health.org",
+                    "full_name": "Unauthorized Second Admin",
+                    "password": "AnotherStrongPass!2026",
+                },
+            )
+            assert dup_resp.status_code == 409
+
+            # Same-email re-bootstrap cannot overwrite or modify existing Super Admin -> 409
+            overwrite_resp = client.post(
+                "/api/v1/auth/bootstrap-super-admin",
+                headers={"X-Bootstrap-Token": strong_token},
+                json={
+                    "email": "first.superadmin@referrix-health.org",
+                    "full_name": "Tampered Name",
+                    "password": "TamperedNewPassword!2026",
+                },
+            )
+            assert overwrite_resp.status_code == 409
+
+        # Ensure original credentials remain untouched
+        relogin = client.post(
+            "/api/v1/auth/login",
+            json={"email": "first.superadmin@referrix-health.org", "password": secret_password},
+        )
+        assert relogin.status_code == 200
+
+        # Ensure zero secrets appear in logs or audit logs
+        log_blob = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert strong_token not in log_blob
+        assert wrong_token not in log_blob
+        assert secret_password not in log_blob
+
+        audits = list(db_session.scalars(select(AuditLog)).all())
+        audit_actions = {a.action for a in audits}
+        assert "SUPER_ADMIN_BOOTSTRAP_DENIED" in audit_actions
+        assert "SUPER_ADMIN_INITIALIZED" in audit_actions
+        serialized_audits = json.dumps([a.details for a in audits])
+        assert strong_token not in serialized_audits
+        assert wrong_token not in serialized_audits
+        assert secret_password not in serialized_audits
+
+        super_admin_count = db_session.scalar(
+            select(func.count(User.id)).where(User.role == UserRole.SUPER_ADMIN)
+        )
+        assert super_admin_count == 1
+    finally:
+        bootstrap_rate_limiter.reset()
+        dispose_engine()
+
+
+def test_super_admin_bootstrap_concurrent_requests_atomic(
+    test_database_url: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify two simultaneous bootstrap requests with distinct emails never create two Super Admins."""
+    bootstrap_rate_limiter.reset()
+    dispose_engine()
+
+    strong_token = "ConcBoot9#Lm2Pq7Rx4Vz8Wn1Cy5Ht3Kb6Jg!26"
+    test_settings = Settings(
+        _env_file=None,
+        DATABASE_URL=test_database_url,
+        TEST_DATABASE_URL=test_database_url,
+        JWT_SECRET_KEY=TEST_JWT_SECRET,
+        JWT_ALGORITHM="HS256",
+        ACCESS_TOKEN_EXPIRE_MINUTES=30,
+        SUPER_ADMIN_BOOTSTRAP_TOKEN=strong_token,
+        BOOTSTRAP_RATE_LIMIT_MAX_ATTEMPTS=10,
+    )
+    monkeypatch.setattr("app.core.config.get_settings", lambda: test_settings)
+    monkeypatch.setattr("app.core.security.get_settings", lambda: test_settings)
+    monkeypatch.setattr("app.services.auth_service.get_settings", lambda: test_settings)
+    monkeypatch.setattr("app.db.session.get_settings", lambda: test_settings)
+    monkeypatch.setattr("app.api.v1.endpoints.auth.get_settings", lambda: test_settings)
+    init_engine(test_settings)
+
+    barrier = threading.Barrier(2)
+
+    try:
+        with TestClient(app) as concurrent_client:
+            def _fire(idx: int) -> int:
+                barrier.wait(timeout=10)
+                resp = concurrent_client.post(
+                    "/api/v1/auth/bootstrap-super-admin",
+                    headers={"X-Bootstrap-Token": strong_token},
+                    json={
+                        "email": f"concurrent.admin{idx}@referrix-health.org",
+                        "full_name": f"Concurrent Admin {idx}",
+                        "password": f"ConcurrentStrongPass{idx}!2026",
+                    },
+                )
+                return resp.status_code
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_fire, 1)
+                f2 = pool.submit(_fire, 2)
+                statuses = sorted([f1.result(timeout=20), f2.result(timeout=20)])
+
+        assert statuses == [201, 409]
+
+        db_session.expire_all()
+        super_admin_count = db_session.scalar(
+            select(func.count(User.id)).where(User.role == UserRole.SUPER_ADMIN)
+        )
+        assert super_admin_count == 1
+    finally:
+        bootstrap_rate_limiter.reset()
+        dispose_engine()
+
+
+def test_super_admin_bootstrap_config_and_rate_limiter_unit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify bootstrap config fail-closed rules and endpoint guards without requiring PostgreSQL."""
+    bootstrap_rate_limiter.reset()
+    try:
+        assert Settings(_env_file=None, SUPER_ADMIN_BOOTSTRAP_TOKEN=None).is_super_admin_bootstrap_enabled is False
+        assert Settings(_env_file=None, SUPER_ADMIN_BOOTSTRAP_TOKEN="short-token").is_super_admin_bootstrap_enabled is False
+        assert (
+            Settings(
+                _env_file=None,
+                SUPER_ADMIN_BOOTSTRAP_TOKEN="replace-with-a-random-minimum-32-character-secret",
+            ).is_super_admin_bootstrap_enabled
+            is False
+        )
+        assert (
+            Settings(
+                _env_file=None,
+                SUPER_ADMIN_BOOTSTRAP_TOKEN="referrix-local-dev-bootstrap-secret-32-chars",
+            ).is_super_admin_bootstrap_enabled
+            is False
+        )
+        assert (
+            Settings(
+                _env_file=None,
+                SUPER_ADMIN_BOOTSTRAP_TOKEN="zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            ).is_super_admin_bootstrap_enabled
+            is False
+        )
+
+        strong_token = "UnitBoot9#Lm2Pq7Rx4Vz8Wn1Cy5Ht3Kb6Jg!26"
+        enabled_cfg = Settings(
+            _env_file=None,
+            JWT_SECRET_KEY=TEST_JWT_SECRET,
+            SUPER_ADMIN_BOOTSTRAP_TOKEN=strong_token,
+            BOOTSTRAP_RATE_LIMIT_MAX_ATTEMPTS=3,
+        )
+        assert enabled_cfg.is_super_admin_bootstrap_enabled is True
+        assert enabled_cfg.effective_super_admin_bootstrap_token == strong_token
+
+        from app.db.session import get_db
+
+        class _NoopSession:
+            def get_bind(self):
+                return None
+
+            def scalar(self, _stmt):
+                return None
+
+            def add(self, _obj) -> None:
+                pass
+
+            def flush(self) -> None:
+                pass
+
+            def commit(self) -> None:
+                pass
+
+            def rollback(self) -> None:
+                pass
+
+        app.dependency_overrides[get_db] = lambda: _NoopSession()
+        client = TestClient(app)
+
+        disabled_cfg = enabled_cfg.model_copy(update={"SUPER_ADMIN_BOOTSTRAP_TOKEN": None})
+        monkeypatch.setattr("app.api.v1.endpoints.auth.get_settings", lambda: disabled_cfg)
+        payload = {
+            "email": "unit.admin@referrix-health.org",
+            "full_name": "Unit Admin",
+            "password": "UnitStrongPass!2026",
+        }
+        assert client.post("/api/v1/auth/bootstrap-super-admin", json=payload).status_code == 404
+
+        monkeypatch.setattr("app.api.v1.endpoints.auth.get_settings", lambda: enabled_cfg)
+        short_pw = "Short123"
+        weak_pw_resp = client.post(
+            "/api/v1/auth/bootstrap-super-admin",
+            headers={"X-Bootstrap-Token": strong_token},
+            json={**payload, "password": short_pw},
+        )
+        assert weak_pw_resp.status_code == 422
+        assert short_pw not in weak_pw_resp.text
+
+        assert client.post("/api/v1/auth/bootstrap-super-admin", json=payload).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/auth/bootstrap-super-admin",
+                headers={"X-Bootstrap-Token": "WrongToken9#Lm2Pq7Rx4Vz8Wn1Cy5Ht3Kb6Jg!"},
+                json=payload,
+            ).status_code
+            == 403
+        )
+        throttled = client.post(
+            "/api/v1/auth/bootstrap-super-admin",
+            headers={"X-Bootstrap-Token": strong_token},
+            json=payload,
+        )
+        assert throttled.status_code == 429
+        assert int(throttled.headers["retry-after"]) >= 1
+    finally:
+        app.dependency_overrides.clear()
+        bootstrap_rate_limiter.reset()
+
+
 
