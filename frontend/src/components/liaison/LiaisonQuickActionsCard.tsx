@@ -27,18 +27,16 @@ export function LiaisonQuickActionsCard({
       </p>
 
       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {isReferring && (
-          <Link
-            to="/referring/create"
-            className="flex items-center justify-between rounded-lg border border-emerald-600/30 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950 transition-colors hover:bg-emerald-100/70"
-          >
-            <span className="flex items-center gap-2.5">
-              <FilePlus2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-              <span>Create Referral Manually</span>
-            </span>
-            <ArrowRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-          </Link>
-        )}
+        <Link
+          to="/referring/create"
+          className="flex items-center justify-between rounded-lg border border-emerald-600/30 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-950 transition-colors hover:bg-emerald-100/70"
+        >
+          <span className="flex items-center gap-2.5">
+            <FilePlus2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+            <span>Create Referral Manually</span>
+          </span>
+          <ArrowRight className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+        </Link>
 
         <Link
           to={isReferring ? '/referring/assistant' : '/receiving/assistant'}
@@ -58,6 +56,17 @@ export function LiaisonQuickActionsCard({
           <span className="flex items-center gap-2.5">
             <Activity className="h-4 w-4 text-clinical-700" aria-hidden="true" />
             <span>{isReferring ? 'Outgoing Referrals' : 'Incoming Referrals'}</span>
+          </span>
+          <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+        </Link>
+
+        <Link
+          to={isReferring ? '/receiving' : '/referring'}
+          className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-medium text-slate-800 transition-colors hover:border-clinical-600/40 hover:bg-clinical-50/40"
+        >
+          <span className="flex items-center gap-2.5">
+            <Activity className="h-4 w-4 text-clinical-700" aria-hidden="true" />
+            <span>{isReferring ? 'Receiving Dashboard' : 'Referring Dashboard'}</span>
           </span>
           <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
         </Link>
@@ -94,8 +103,8 @@ export function LiaisonQuickActionsCard({
         </div>
         <p className="mt-1.5 leading-relaxed">
           You currently hold <span className="font-semibold text-slate-900">{activeAssignments.length}</span>{' '}
-          active {isReferring ? 'referring' : 'receiving'} assignment
-          {activeAssignments.length === 1 ? '' : 's'}. Active view is scoped strictly to{' '}
+          active hospital assignment
+          {activeAssignments.length === 1 ? '' : 's'} with full referring and receiving capabilities. Active view is scoped strictly to{' '}
           <span className="font-semibold text-slate-900">{selectedHospital.name}</span>.
         </p>
         <p className="mt-1.5 text-slate-500">

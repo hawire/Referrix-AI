@@ -418,7 +418,11 @@ export function AIConversationWorkspace({ mode }: AIConversationWorkspaceProps) 
       });
       setDraftMessage('');
     } catch (err) {
-      setFailedPrompt(trimmed);
+      const status =
+        typeof err === 'object' && err !== null && 'response' in err
+          ? (err as { response?: { status?: number } }).response?.status
+          : undefined;
+      setFailedPrompt(status === 422 ? null : trimmed);
       setSendError(extractApiErrorMessage(err, 'Unable to obtain an AI response.'));
     } finally {
       setSending(false);
@@ -951,8 +955,10 @@ export function AIConversationWorkspace({ mode }: AIConversationWorkspaceProps) 
                         <span>Send</span>
                       </button>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span>Press Enter to send · Shift+Enter for new line</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>
+                        Press Enter to send · Do not enter patient names, IDs, phones, emails, DOBs, or addresses.
+                      </span>
                       <span>{draftMessage.length}/4000</span>
                     </div>
                   </form>

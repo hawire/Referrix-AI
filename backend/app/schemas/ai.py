@@ -4,10 +4,73 @@ from datetime import datetime
 from typing import Any, Literal
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.models.enums import ConversationStatus, MessageRole
 from app.schemas.auth import HospitalSummary, LiaisonAssignmentResponse
+
+AISourceCategory = Literal[
+    "referral",
+    "hospital",
+    "hospital_resource",
+    "notification",
+    "dashboard_summary",
+    "draft",
+]
+VerificationFreshnessStatus = Literal[
+    "VERIFIED",
+    "STALE",
+    "UNVERIFIED",
+    "DEMO_ONLY",
+    "UNKNOWN",
+]
+AIRetrievalStatusType = Literal[
+    "not_used",
+    "succeeded",
+    "empty",
+    "partial_failure",
+    "failed",
+]
+
+
+class AISourceItemResponse(BaseModel):
+    """Safe, non-PHI structured source attribution item derived from an approved DB tool."""
+
+    source_id: str
+    category: AISourceCategory
+    tool_name: str
+    title: str
+    record_id: str | None = None
+    record_code: str | None = None
+    hospital_code: str | None = None
+    hospital_name: str | None = None
+    verification_status: VerificationFreshnessStatus | None = None
+    freshness_note: str | None = None
+    retrieved: bool = True
+    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class AIToolStatusNoticeResponse(BaseModel):
+    """Safe tool execution outcome summary for empty or failed retrievals."""
+
+    tool_name: str
+    category: AISourceCategory
+    label: str
+    message: str | None = None
+
+
+class AIRetrievalMetadataResponse(BaseModel):
+    """Summary of database retrieval execution outcomes for an assistant turn."""
+
+    retrieval_status: AIRetrievalStatusType
+    total_sources: int = 0
+    truncated_sources: bool = False
+    has_unverified_or_stale_resources: bool = False
+    succeeded_tool_count: int = 0
+    failed_tool_count: int = 0
+    empty_tool_count: int = 0
+    failed_tools: list[AIToolStatusNoticeResponse] = Field(default_factory=list)
+    empty_tools: list[AIToolStatusNoticeResponse] = Field(default_factory=list)
 
 
 class AIProviderStatusResponse(BaseModel):
@@ -64,7 +127,32 @@ class ConversationMessageResponse(BaseModel):
     model_name: str | None = None
     token_usage: dict[str, Any] | None = None
     structured_payload: dict[str, Any] | None = None
+    sources: list[AISourceItemResponse] = Field(default_factory=list)
+    retrieval_metadata: AIRetrievalMetadataResponse | None = None
     created_at: datetime
+
+    @model_validator(mode="after")
+    def _hydrate_sources_from_payload(self) -> "ConversationMessageResponse":
+        payload = self.structured_payload if isinstance(self.structured_payload, dict) else None
+        if payload is None:
+            return self
+        if not self.sources and isinstance(payload.get("sources"), list):
+            parsed_sources: list[AISourceItemResponse] = []
+            for raw_item in payload["sources"]:
+                if isinstance(raw_item, dict):
+                    try:
+                        parsed_sources.append(AISourceItemResponse.model_validate(raw_item))
+                    except ValidationError:
+                        continue
+            self.sources = parsed_sources
+        if self.retrieval_metadata is None and isinstance(payload.get("retrieval_metadata"), dict):
+            try:
+                self.retrieval_metadata = AIRetrievalMetadataResponse.model_validate(
+                    payload["retrieval_metadata"]
+                )
+            except ValidationError:
+                self.retrieval_metadata = None
+        return self
 
 
 class ConversationListResponse(BaseModel):

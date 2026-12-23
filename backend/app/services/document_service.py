@@ -30,7 +30,9 @@ from app.schemas.extraction import (
 )
 from app.services.audit_service import record_audit_log
 from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
     LiaisonScopeForbiddenError,
+    list_active_liaison_hospital_ids,
     list_active_role_assignments,
 )
 from app.utils.pdf_writer import (
@@ -316,13 +318,12 @@ def _load_authorized_draft_for_referring(
     user: User,
     draft_id: uuid.UUID,
 ) -> ReferralDraft:
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise DocumentAccessDeniedError("Only Referring Liaisons may generate draft referral documents.")
+    if user.role not in LIAISON_USER_ROLES:
+        raise DocumentAccessDeniedError("Only authorized hospital liaisons may generate draft referral documents.")
 
-    assignments = list_active_role_assignments(session, user=user, required_role=LiaisonRole.REFERRING)
-    allowed_ids = {a.hospital_id for a in assignments}
+    allowed_ids = list_active_liaison_hospital_ids(session, user=user)
     if not allowed_ids:
-        raise DocumentAccessDeniedError("No active referring hospital assignment is configured.")
+        raise DocumentAccessDeniedError("No active hospital assignment is configured.")
 
     draft = session.scalar(
         select(ReferralDraft)
@@ -489,38 +490,28 @@ def _assert_user_can_access_referral_documents(
     user: User,
     referral: Referral,
 ) -> None:
-    if user.role == UserRole.REFERRING_LIAISON:
-        allowed_ids = {
-            a.hospital_id
-            for a in list_active_role_assignments(session, user=user, required_role=LiaisonRole.REFERRING)
-        }
-        if referral.referring_hospital_id not in allowed_ids:
-            raise DocumentAccessDeniedError(
-                "Access denied: referral does not belong to your active referring hospital."
-            )
-        return
+    if user.role not in LIAISON_USER_ROLES:
+        raise DocumentAccessDeniedError("Only authorized hospital liaisons may access clinical documents.")
 
-    if user.role == UserRole.RECEIVING_LIAISON:
-        allowed_ids = {
-            a.hospital_id
-            for a in list_active_role_assignments(session, user=user, required_role=LiaisonRole.RECEIVING)
-        }
-        attempt_hospitals = {
-            attempt.receiving_hospital_id for attempt in referral.destination_attempts
-        }
-        if (
-            referral.status == ReferralStatus.REFERRAL_DRAFT
-            or (
-                referral.current_receiving_hospital_id not in allowed_ids
-                and not (attempt_hospitals & allowed_ids)
-            )
-        ):
-            raise DocumentAccessDeniedError(
-                "Access denied: referral has not been routed to your active receiving hospital."
-            )
-        return
+    allowed_ids = list_active_liaison_hospital_ids(session, user=user)
+    if not allowed_ids:
+        raise DocumentAccessDeniedError("No active hospital assignment is configured.")
 
-    raise DocumentAccessDeniedError("Only authorized hospital liaisons may access clinical documents.")
+    is_referring_side = referral.referring_hospital_id in allowed_ids
+    attempt_hospitals = {
+        attempt.receiving_hospital_id for attempt in referral.destination_attempts
+    }
+    is_receiving_side = (
+        referral.status != ReferralStatus.REFERRAL_DRAFT
+        and (
+            referral.current_receiving_hospital_id in allowed_ids
+            or bool(attempt_hospitals & allowed_ids)
+        )
+    )
+    if not (is_referring_side or is_receiving_side):
+        raise DocumentAccessDeniedError(
+            "Access denied: referral is outside your active hospital assignments."
+        )
 
 
 def list_referral_documents(

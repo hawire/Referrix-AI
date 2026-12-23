@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useAuth } from '../../auth/AuthContext';
+import { isLiaisonRole, useAuth } from '../../auth/AuthContext';
 import type { UserRole } from '../../types/auth';
 
 interface AppShellProps {
@@ -37,8 +37,8 @@ interface NavItem {
 
 const ROLE_LABELS: Record<UserRole, string> = {
   SUPER_ADMIN: 'Super Admin',
-  REFERRING_LIAISON: 'Referring Liaison',
-  RECEIVING_LIAISON: 'Receiving Liaison',
+  REFERRING_LIAISON: 'Hospital Liaison',
+  RECEIVING_LIAISON: 'Hospital Liaison',
 };
 
 function getNavItemsForRole(role: UserRole | null): NavItem[] {
@@ -53,31 +53,21 @@ function getNavItemsForRole(role: UserRole | null): NavItem[] {
       { label: 'System Health', to: '/health', icon: Activity },
     ];
   }
-  if (role === 'REFERRING_LIAISON') {
+  if (isLiaisonRole(role)) {
     return [
       { label: 'Referring Dashboard', to: '/referring', icon: LayoutDashboard, end: true },
       { label: 'Create Referral', to: '/referring/create', icon: FilePlus2 },
+      { label: 'Outgoing Referrals', to: '/referring/referrals', icon: ClipboardList },
+      { label: 'Receiving Dashboard', to: '/receiving', icon: ClipboardCheck, end: true },
+      { label: 'Incoming Referrals', to: '/receiving/referrals', icon: ClipboardList },
+      { label: 'Hospital Resources', to: '/receiving/resources', icon: Database },
       {
         label: 'AI Referral Assistant',
         to: '/referring/assistant',
         icon: BotMessageSquare,
         phaseLabel: 'Optional',
       },
-      { label: 'Outgoing Referrals', to: '/referring/referrals', icon: ClipboardList },
-      { label: 'Notifications', to: '/notifications', icon: Bell },
-      { label: 'System Health', to: '/health', icon: Activity },
-    ];
-  }
-  if (role === 'RECEIVING_LIAISON') {
-    return [
-      { label: 'Receiving Dashboard', to: '/receiving', icon: ClipboardCheck, end: true },
-      {
-        label: 'AI Intake Assistant',
-        to: '/receiving/assistant',
-        icon: BotMessageSquare,
-      },
-      { label: 'Incoming Referrals', to: '/receiving/referrals', icon: ClipboardList },
-      { label: 'Hospital Resources', to: '/receiving/resources', icon: Database },
+      { label: 'AI Intake Assistant', to: '/receiving/assistant', icon: BotMessageSquare },
       { label: 'Notifications', to: '/notifications', icon: Bell },
       { label: 'System Health', to: '/health', icon: Activity },
     ];

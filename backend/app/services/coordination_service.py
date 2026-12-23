@@ -32,6 +32,7 @@ from app.services.referral_workflow_service import (
     ReferralNotFoundError,
     ReferralValidationError,
     _load_scoped_referral,
+    assert_not_referral_creator_for_receiving_action,
     serialize_appointment,
     serialize_transfer,
 )
@@ -90,10 +91,18 @@ def create_referral_appointment(
     user_agent: str | None = None,
 ) -> AppointmentResponse:
     """Propose or confirm an intake appointment for an accepted referral."""
-    if user.role != UserRole.RECEIVING_LIAISON:
-        raise ReferralAccessDeniedError("Only Receiving Liaisons may schedule intake appointments.")
-
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="receiving",
+        for_update=True,
+    )
+    assert_not_referral_creator_for_receiving_action(
+        ref,
+        user,
+        "manage receiving appointments for",
+    )
     if ref.status not in _COORDINATABLE_REFERRAL_STATUSES:
         raise ReferralConflictError(
             f"Appointments can only be coordinated after acceptance (current status: {ref.status.value})."
@@ -184,10 +193,18 @@ def update_referral_appointment(
     user_agent: str | None = None,
 ) -> AppointmentResponse:
     """Update appointment schedule, location, clinician, or status within receiving hospital scope."""
-    if user.role != UserRole.RECEIVING_LIAISON:
-        raise ReferralAccessDeniedError("Only Receiving Liaisons may update intake appointments.")
-
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="receiving",
+        for_update=True,
+    )
+    assert_not_referral_creator_for_receiving_action(
+        ref,
+        user,
+        "manage receiving appointments for",
+    )
     appointment = session.scalar(
         select(Appointment)
         .options(
@@ -263,7 +280,19 @@ def create_referral_transfer(
     user_agent: str | None = None,
 ) -> TransferResponse:
     """Create a transfer coordination plan for an accepted/scheduled referral."""
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    ref, allowed_ids = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="any",
+        for_update=True,
+    )
+    if ref.referring_hospital_id not in allowed_ids:
+        assert_not_referral_creator_for_receiving_action(
+            ref,
+            user,
+            "coordinate a receiving-side transfer for",
+        )
     if ref.status not in {
         ReferralStatus.ACCEPTED,
         ReferralStatus.APPOINTMENT_CONFIRMED,
@@ -292,9 +321,11 @@ def create_referral_transfer(
 
     session.flush()
 
+    is_referring_side = ref.referring_hospital_id in allowed_ids
+    actor_hospital_id = ref.referring_hospital_id if is_referring_side else ref.current_receiving_hospital_id
     target_notify_hospital = (
         ref.current_receiving_hospital_id
-        if user.role == UserRole.REFERRING_LIAISON
+        if is_referring_side
         else ref.referring_hospital_id
     )
     create_workflow_notification(
@@ -309,11 +340,7 @@ def create_referral_transfer(
     record_audit_log(
         session,
         actor_user_id=user.id,
-        hospital_id=(
-            ref.referring_hospital_id
-            if user.role == UserRole.REFERRING_LIAISON
-            else ref.current_receiving_hospital_id
-        ),
+        hospital_id=actor_hospital_id,
         action="TRANSFER_COORDINATED",
         resource_type="transfer",
         resource_id=str(transfer.id),
@@ -349,7 +376,13 @@ def update_referral_transfer(
     user_agent: str | None = None,
 ) -> TransferResponse:
     """Advance patient transfer progress, recording timestamps and completing handover."""
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    ref, allowed_ids = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="any",
+        for_update=True,
+    )
     transfer = session.scalar(
         select(Transfer)
         .options(
@@ -370,9 +403,24 @@ def update_referral_transfer(
                 f"Invalid transfer transition from '{transfer.status.value}' to '{payload.status.value}'."
             )
 
-    if payload.status in {TransferStatus.ARRIVED, TransferStatus.HANDOVER_COMPLETE} and user.role != UserRole.RECEIVING_LIAISON:
-        raise ReferralAccessDeniedError(
-            "Only the Receiving Liaison may confirm patient arrival and handover completion."
+    is_referring_side = ref.referring_hospital_id in allowed_ids
+    is_receiving_side = ref.current_receiving_hospital_id in allowed_ids
+    if payload.status in {TransferStatus.ARRIVED, TransferStatus.HANDOVER_COMPLETE}:
+        if not is_receiving_side:
+            raise ReferralAccessDeniedError(
+                "Only a liaison at the receiving hospital may confirm patient arrival and handover completion."
+            )
+        action_label = (
+            "confirm patient arrival for"
+            if payload.status == TransferStatus.ARRIVED
+            else "complete handover for"
+        )
+        assert_not_referral_creator_for_receiving_action(ref, user, action_label)
+    elif not is_referring_side:
+        assert_not_referral_creator_for_receiving_action(
+            ref,
+            user,
+            "update receiving-side transfer progress for",
         )
 
     now = datetime.now(timezone.utc)
@@ -400,10 +448,15 @@ def update_referral_transfer(
         ref.status = ReferralStatus.COMPLETED
         ref.completed_at = now
 
+    acting_as_receiving = is_receiving_side and (
+        payload.status in {TransferStatus.ARRIVED, TransferStatus.HANDOVER_COMPLETE}
+        or not is_referring_side
+    )
+    actor_hospital_id = (
+        ref.current_receiving_hospital_id if acting_as_receiving else ref.referring_hospital_id
+    )
     target_notify_hospital = (
-        ref.current_receiving_hospital_id
-        if user.role == UserRole.REFERRING_LIAISON
-        else ref.referring_hospital_id
+        ref.referring_hospital_id if acting_as_receiving else ref.current_receiving_hospital_id
     )
     create_workflow_notification(
         session,
@@ -417,11 +470,7 @@ def update_referral_transfer(
     record_audit_log(
         session,
         actor_user_id=user.id,
-        hospital_id=(
-            ref.referring_hospital_id
-            if user.role == UserRole.REFERRING_LIAISON
-            else ref.current_receiving_hospital_id
-        ),
+        hospital_id=actor_hospital_id,
         action="TRANSFER_STATUS_UPDATED",
         resource_type="transfer",
         resource_id=str(transfer.id),

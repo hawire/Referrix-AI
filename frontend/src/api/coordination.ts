@@ -152,6 +152,7 @@ export async function submitReferral(payload: {
 
 export async function listReferrals(params?: {
   hospital_id?: string;
+  scope?: 'REFERRING' | 'RECEIVING';
   status?: string;
   search?: string;
   limit?: number;

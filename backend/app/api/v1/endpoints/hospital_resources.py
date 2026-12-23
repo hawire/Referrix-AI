@@ -62,7 +62,9 @@ def create_resource_endpoint(
     hospital_id: uuid.UUID,
     payload: HospitalResourceCreateRequest,
     request: Request,
-    current_user: User = Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.RECEIVING_LIAISON)),
+    current_user: User = Depends(
+        require_roles(UserRole.SUPER_ADMIN, UserRole.REFERRING_LIAISON, UserRole.RECEIVING_LIAISON)
+    ),
     db: Session = Depends(get_db),
 ) -> HospitalResourceResponse:
     """Create a hospital resource item (Receiving Liaison for assigned hospital or Super Admin)."""
@@ -96,7 +98,9 @@ def update_resource_endpoint(
     resource_id: uuid.UUID,
     payload: HospitalResourceUpdateRequest,
     request: Request,
-    current_user: User = Depends(require_roles(UserRole.SUPER_ADMIN, UserRole.RECEIVING_LIAISON)),
+    current_user: User = Depends(
+        require_roles(UserRole.SUPER_ADMIN, UserRole.REFERRING_LIAISON, UserRole.RECEIVING_LIAISON)
+    ),
     db: Session = Depends(get_db),
 ) -> HospitalResourceResponse:
     """Update capacity numbers, availability status, or verification status within scope."""

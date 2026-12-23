@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   Ambulance,
   ArrowLeft,
@@ -47,6 +47,7 @@ import type {
 
 export function ReferralDetailPage() {
   const { referralId } = useParams<{ referralId: string }>();
+  const location = useLocation();
   const { user } = useAuth();
   const [referral, setReferral] = useState<ReferralDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -326,9 +327,30 @@ export function ReferralDetailPage() {
     );
   }
 
-  const isReferring = user?.role === 'REFERRING_LIAISON';
-  const isReceiving = user?.role === 'RECEIVING_LIAISON';
-  const backRoute = isReferring ? '/referring/referrals' : '/receiving/referrals';
+  const activeHospitalIds = new Set(
+    (user?.liaison_assignments ?? [])
+      .filter((assignment) => assignment.is_active && (assignment.hospital?.is_active ?? true))
+      .map((assignment) => assignment.hospital_id)
+  );
+
+  const isReferringSide = activeHospitalIds.has(referral.referring_hospital.id);
+  const isReceivingSide = Boolean(
+    referral.status !== 'REFERRAL_DRAFT' &&
+      referral.current_receiving_hospital &&
+      activeHospitalIds.has(referral.current_receiving_hospital.id)
+  );
+  const isSelfCreated = Boolean(user?.id && user.id === referral.created_by_user_id);
+  const isSelfCreatedOnReceivingSide = isReceivingSide && isSelfCreated;
+  const isTerminalReferral = referral.status === 'COMPLETED' || referral.status === 'CANCELLED';
+
+  const navState = location.state as { fromScope?: 'REFERRING' | 'RECEIVING' } | null;
+  const preferIncomingBack =
+    navState?.fromScope === 'RECEIVING' ||
+    (navState?.fromScope !== 'REFERRING' &&
+      ((isReceivingSide && !isReferringSide) ||
+        (!isReferringSide && !isReceivingSide && user?.role === 'RECEIVING_LIAISON')));
+  const backRoute = preferIncomingBack ? '/receiving/referrals' : '/referring/referrals';
+  const backLabel = preferIncomingBack ? 'Incoming Referrals' : 'Outgoing Referrals';
   const can = (action: string) => referral.allowed_next_actions.includes(action);
 
   return (
@@ -339,7 +361,7 @@ export function ReferralDetailPage() {
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-clinical-700 hover:text-clinical-800"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Back to {isReferring ? 'Outgoing Referrals' : 'Incoming Referrals'}</span>
+          <span>Back to {backLabel}</span>
         </Link>
         <button
           type="button"
@@ -465,8 +487,23 @@ export function ReferralDetailPage() {
         )}
       </section>
 
-      {/* Receiving Liaison Review Controls (Phase 10) */}
-      {isReceiving && (can('mark_under_review') || can('accept') || can('reject')) && (
+      {/* Self-review separation-of-duties notice for creators with receiving-side assignment */}
+      {isSelfCreatedOnReceivingSide && !isTerminalReferral && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 shadow-sm"
+        >
+          <span className="font-semibold">Self-review restriction:</span> because you created this
+          referral, you cannot review it, accept or reject it, request additional information,
+          manage receiving appointments, confirm arrival, or complete handover. Another authorized
+          liaison at the receiving hospital must perform those receiving-side actions. Referring-side
+          actions remain available if you are assigned to the referring hospital.
+        </div>
+      )}
+
+      {/* Receiving Hospital Review Controls (Direction + Backend Authorized Actions) */}
+      {!isSelfCreated &&
+        (can('mark_under_review') || can('accept') || can('reject') || can('request_info')) && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900">Receiving Hospital Decision</h2>
           <p className="mt-1 text-xs text-slate-500">
@@ -497,7 +534,7 @@ export function ReferralDetailPage() {
                   Mark Under Review
                 </button>
               )}
-              {can('accept') && (
+              {can('accept') && !isSelfCreated && (
                 <button
                   type="button"
                   disabled={busy}
@@ -552,8 +589,8 @@ export function ReferralDetailPage() {
         </section>
       )}
 
-      {/* Referring Liaison Clarification & Alternative Coordination Controls (Phases 10-11) */}
-      {isReferring && (can('provide_info') || can('reroute') || can('cancel')) && (
+      {/* Referring Coordination Actions (Direction + Backend Authorized Actions) */}
+      {(can('provide_info') || can('reroute') || can('cancel')) && (
         <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900">Referring Coordination Actions</h2>
 
@@ -677,7 +714,7 @@ export function ReferralDetailPage() {
           <h2 className="text-sm font-semibold text-slate-900">Appointments</h2>
         </div>
 
-        {isReceiving && can('manage_appointments') && (
+        {!isSelfCreated && can('manage_appointments') && (
           <form onSubmit={(e) => void handleCreateAppointment(e)} className="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs sm:grid-cols-3">
             <div>
               <label htmlFor="appt-start" className="block font-medium text-slate-700">
@@ -786,7 +823,11 @@ export function ReferralDetailPage() {
                     {appt.attending_clinician ? ` · Clinician: ${appt.attending_clinician}` : ''}
                   </p>
                 </div>
-                {isReceiving && appt.status !== 'COMPLETED' && appt.status !== 'CANCELLED' && (
+                {isReceivingSide &&
+                  !isSelfCreated &&
+                  can('manage_appointments') &&
+                  appt.status !== 'COMPLETED' &&
+                  appt.status !== 'CANCELLED' && (
                   <div className="flex gap-1.5">
                     {appt.status === 'SCHEDULED' && (
                       <button
@@ -819,7 +860,8 @@ export function ReferralDetailPage() {
           <h2 className="text-sm font-semibold text-slate-900">Patient Transfer &amp; Handover</h2>
         </div>
 
-        {(referral.status === 'ACCEPTED' || referral.status === 'APPOINTMENT_CONFIRMED') && (
+        {(can('coordinate_transfer') || can('update_transfer')) &&
+          (referral.status === 'ACCEPTED' || referral.status === 'APPOINTMENT_CONFIRMED') && (
           <form onSubmit={(e) => void handleCreateTransfer(e)} className="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs sm:grid-cols-3">
             <div>
               <label htmlFor="tr-mode" className="block font-medium text-slate-700">
@@ -877,7 +919,9 @@ export function ReferralDetailPage() {
                     )}
                   </div>
                 </div>
-                {tr.status !== 'HANDOVER_COMPLETE' && tr.status !== 'CANCELLED' && (
+                {(can('coordinate_transfer') || can('update_transfer')) &&
+                  tr.status !== 'HANDOVER_COMPLETE' &&
+                  tr.status !== 'CANCELLED' && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <input
                       type="text"
@@ -906,7 +950,10 @@ export function ReferralDetailPage() {
                         Mark In Transit
                       </button>
                     )}
-                    {isReceiving && (tr.status === 'DISPATCHED' || tr.status === 'IN_TRANSIT') && (
+                    {isReceivingSide &&
+                      !isSelfCreated &&
+                      can('update_transfer') &&
+                      (tr.status === 'DISPATCHED' || tr.status === 'IN_TRANSIT') && (
                       <button
                         type="button"
                         disabled={busy}
@@ -916,7 +963,10 @@ export function ReferralDetailPage() {
                         Confirm Arrival
                       </button>
                     )}
-                    {isReceiving && (tr.status === 'IN_TRANSIT' || tr.status === 'ARRIVED') && (
+                    {isReceivingSide &&
+                      !isSelfCreated &&
+                      can('update_transfer') &&
+                      (tr.status === 'IN_TRANSIT' || tr.status === 'ARRIVED') && (
                       <button
                         type="button"
                         disabled={busy}

@@ -416,7 +416,7 @@ describe('Phase 6: AI Assistant Chat Workspace & Conversation Memory', () => {
     view.unmount();
     vi.restoreAllMocks();
 
-    // Super Admin blocked from /referring/assistant; Referring blocked from /receiving/assistant
+    // Super Admin blocked from liaison assistant routes; any liaison can open receiving assistant
     authenticateAs(SUPER_ADMIN_USER);
     const adminCheck = renderRoute('/referring/assistant');
     await waitFor(() => {
@@ -425,10 +425,15 @@ describe('Phase 6: AI Assistant Chat Workspace & Conversation Memory', () => {
     adminCheck.unmount();
     vi.restoreAllMocks();
 
+    vi.spyOn(aiApi, 'fetchConversations').mockResolvedValue({
+      ...LIST_AVAILABLE,
+      items: [],
+      total: 0,
+    });
     authenticateAs(REFERRING_USER);
     renderRoute('/receiving/assistant');
     await waitFor(() => {
-      expect(screen.getByText('Access Restricted')).toBeInTheDocument();
+      expect(screen.getByText(/Hospital-Scoped AI Receiving Consultation Workspace/i)).toBeInTheDocument();
     });
   });
 });

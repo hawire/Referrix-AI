@@ -63,7 +63,9 @@ from app.services.extraction_service import (
     _set_node,
 )
 from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
     LiaisonScopeForbiddenError,
+    list_active_liaison_hospital_ids,
     list_active_role_assignments,
     resolve_authorized_hospital_scope,
 )
@@ -289,12 +291,11 @@ def _load_or_require_referring_draft(
     user: User,
     draft_id: uuid.UUID,
 ) -> ReferralDraft:
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ManualReferralAccessDeniedError("Only Referring Liaisons may create or edit referral drafts.")
-    assignments = list_active_role_assignments(session, user=user, required_role=LiaisonRole.REFERRING)
-    allowed_ids = {a.hospital_id for a in assignments}
+    if user.role not in LIAISON_USER_ROLES:
+        raise ManualReferralAccessDeniedError("Only authorized hospital liaisons may create or edit referral drafts.")
+    allowed_ids = list_active_liaison_hospital_ids(session, user=user)
     if not allowed_ids:
-        raise ManualReferralAccessDeniedError("No active referring hospital assignment is configured.")
+        raise ManualReferralAccessDeniedError("No active hospital assignment is configured.")
 
     draft = session.scalar(
         select(ReferralDraft)
@@ -416,8 +417,8 @@ def create_manual_referral_draft(
     user_agent: str | None = None,
 ) -> ReferralDraftDetailResponse:
     """Create a standalone manual referral draft without requiring any AI provider or chatbot."""
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ManualReferralAccessDeniedError("Only Referring Liaisons may create manual referrals.")
+    if user.role not in LIAISON_USER_ROLES:
+        raise ManualReferralAccessDeniedError("Only authorized hospital liaisons may create manual referrals.")
 
     try:
         referring_hospital, _ = resolve_authorized_hospital_scope(
@@ -535,8 +536,8 @@ def extract_document_into_draft(
 ) -> DocumentExtractionResultResponse:
     """Optional AI extraction of an uploaded referral letter/clinical document into a draft."""
     cfg = settings or get_settings()
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ManualReferralAccessDeniedError("Only Referring Liaisons may upload referral documents.")
+    if user.role not in LIAISON_USER_ROLES:
+        raise ManualReferralAccessDeniedError("Only authorized hospital liaisons may upload referral documents.")
 
     existing_draft: ReferralDraft | None = None
     if payload.draft_id is not None:

@@ -2,6 +2,59 @@ import type { HospitalSummary, LiaisonAssignment } from './auth';
 
 export type ConversationStatus = 'ACTIVE' | 'ARCHIVED' | 'COMPLETED';
 export type MessageRole = 'SYSTEM' | 'USER' | 'ASSISTANT' | 'TOOL';
+export type AISourceCategory =
+  | 'referral'
+  | 'hospital'
+  | 'hospital_resource'
+  | 'notification'
+  | 'dashboard_summary'
+  | 'draft';
+export type VerificationFreshnessStatus =
+  | 'VERIFIED'
+  | 'STALE'
+  | 'UNVERIFIED'
+  | 'DEMO_ONLY'
+  | 'UNKNOWN';
+export type AIRetrievalStatusType =
+  | 'not_used'
+  | 'succeeded'
+  | 'empty'
+  | 'partial_failure'
+  | 'failed';
+
+export interface AISourceItem {
+  source_id: string;
+  category: AISourceCategory;
+  tool_name: string;
+  title: string;
+  record_id: string | null;
+  record_code: string | null;
+  hospital_code: string | null;
+  hospital_name: string | null;
+  verification_status: VerificationFreshnessStatus | null;
+  freshness_note: string | null;
+  retrieved: boolean;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
+export interface AIToolStatusNotice {
+  tool_name: string;
+  category: AISourceCategory;
+  label: string;
+  message: string | null;
+}
+
+export interface AIRetrievalMetadata {
+  retrieval_status: AIRetrievalStatusType;
+  total_sources: number;
+  truncated_sources: boolean;
+  has_unverified_or_stale_resources: boolean;
+  succeeded_tool_count: number;
+  failed_tool_count: number;
+  empty_tool_count: number;
+  failed_tools: AIToolStatusNotice[];
+  empty_tools: AIToolStatusNotice[];
+}
 
 export interface AIProviderStatus {
   provider: string;
@@ -45,6 +98,8 @@ export interface ConversationMessage {
   model_name: string | null;
   token_usage: Record<string, number | null> | null;
   structured_payload: Record<string, unknown> | null;
+  sources?: AISourceItem[];
+  retrieval_metadata?: AIRetrievalMetadata | null;
   created_at: string;
 }
 

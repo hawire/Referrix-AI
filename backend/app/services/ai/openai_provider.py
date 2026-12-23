@@ -125,6 +125,10 @@ class OpenAIChatProvider(AIProviderClient):
 
     def generate_chat_completion(self, request: AICompletionRequest) -> AICompletionResponse:
         """Send a bounded chat completion request with explicit timeouts and response validation."""
+        if request.tools or any(turn.role == "tool" or turn.tool_calls for turn in request.messages):
+            raise AIProviderResponseError(
+                "Tool calling is currently supported only when Gemini is the active AI provider."
+            )
         target_model = (request.model or self.model_name).strip()
         body = {
             "model": target_model,

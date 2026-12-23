@@ -58,10 +58,11 @@ export async function sendConversationMessage(
   conversationId: string,
   content: string
 ): Promise<SendMessageResponse> {
+  // Align above backend's default 50s (up to 120s) multi-round tool-calling budget.
   const response = await apiClient.post<SendMessageResponse>(
     `/api/v1/ai/conversations/${conversationId}/messages`,
     { content },
-    { timeout: 30000 }
+    { timeout: 90000 }
   );
   return response.data;
 }

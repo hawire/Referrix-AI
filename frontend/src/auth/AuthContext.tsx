@@ -31,6 +31,12 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+export const LIAISON_ROLES: UserRole[] = ['REFERRING_LIAISON', 'RECEIVING_LIAISON'];
+
+export function isLiaisonRole(role: UserRole | null | undefined): boolean {
+  return role === 'REFERRING_LIAISON' || role === 'RECEIVING_LIAISON';
+}
+
 export function getDefaultRouteForRole(role: UserRole): string {
   switch (role) {
     case 'SUPER_ADMIN':

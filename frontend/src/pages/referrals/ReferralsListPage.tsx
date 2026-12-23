@@ -33,12 +33,15 @@ export function ReferralsListPage({ mode }: ReferralsListPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const isReferring = mode === 'referring';
+
   const loadList = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await listReferrals({
         hospital_id: hospitalId || undefined,
+        scope: isReferring ? 'REFERRING' : 'RECEIVING',
         status: statusFilter || undefined,
         search: search.trim() || undefined,
         limit: 50,
@@ -52,13 +55,11 @@ export function ReferralsListPage({ mode }: ReferralsListPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [hospitalId, statusFilter, search]);
+  }, [hospitalId, isReferring, statusFilter, search]);
 
   useEffect(() => {
     void loadList();
   }, [loadList]);
-
-  const isReferring = mode === 'referring';
 
   return (
     <div className="space-y-5">
@@ -78,15 +79,34 @@ export function ReferralsListPage({ mode }: ReferralsListPageProps) {
             </p>
           </div>
 
-          {isReferring && (
-            <Link
-              to="/referring/create"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-clinical-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-clinical-800"
-            >
-              <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Create Referral</span>
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {isReferring ? (
+              <Link
+                to="/referring/create"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-clinical-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-clinical-800"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Create Referral</span>
+              </Link>
+            ) : (
+              <Link
+                to="/referring/referrals"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <span>Outgoing Referrals</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            )}
+            {isReferring && (
+              <Link
+                to="/receiving/referrals"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <span>Incoming Referrals</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            )}
+          </div>
 
           {data && data.active_assignments.length > 0 && (
             <div className="flex items-center gap-2">
@@ -212,6 +232,7 @@ export function ReferralsListPage({ mode }: ReferralsListPageProps) {
                       <td className="px-4 py-3 text-right">
                         <Link
                           to={`/referrals/${item.id}`}
+                          state={{ fromScope: isReferring ? 'REFERRING' : 'RECEIVING' }}
                           className="inline-flex items-center gap-1 rounded-lg bg-clinical-50 px-2.5 py-1 font-semibold text-clinical-800 hover:bg-clinical-100"
                         >
                           <span>Open Workspace</span>

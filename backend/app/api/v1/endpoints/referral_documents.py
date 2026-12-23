@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import extract_request_audit_context, require_any_liaison, require_referring_liaison
+from app.api.deps import extract_request_audit_context, require_any_liaison
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.user import User
@@ -37,7 +37,7 @@ def generate_draft_document_endpoint(
     draft_id: uuid.UUID,
     request: Request,
     payload: ReferralDocumentGenerateRequest | None = Body(default=None),
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDocumentSummaryResponse:
     """Generate a new versioned PDF document stored in private backend storage."""
@@ -67,7 +67,7 @@ def generate_draft_document_endpoint(
 )
 def list_draft_documents_endpoint(
     draft_id: uuid.UUID,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDocumentListResponse:
     """Return document versions and outdated status relative to the latest draft version."""

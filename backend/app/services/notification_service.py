@@ -17,7 +17,10 @@ from app.schemas.coordination import (
     NotificationItemResponse,
     NotificationListResponse,
 )
-from app.services.hospital_scope_service import list_active_role_assignments
+from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
+    list_active_liaison_hospital_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -219,16 +222,8 @@ def create_workflow_notification(
 
 
 def _user_hospital_scope_ids(session: Session, user: User) -> set[uuid.UUID]:
-    if user.role == UserRole.REFERRING_LIAISON:
-        return {
-            a.hospital_id
-            for a in list_active_role_assignments(session, user=user, required_role=LiaisonRole.REFERRING)
-        }
-    if user.role == UserRole.RECEIVING_LIAISON:
-        return {
-            a.hospital_id
-            for a in list_active_role_assignments(session, user=user, required_role=LiaisonRole.RECEIVING)
-        }
+    if user.role in LIAISON_USER_ROLES:
+        return list_active_liaison_hospital_ids(session, user=user)
     return set()
 
 

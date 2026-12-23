@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import extract_request_audit_context, require_referring_liaison
+from app.api.deps import extract_request_audit_context, require_any_liaison
 from app.api.v1.endpoints.ai_conversations import get_optional_ai_provider
 from app.core.config import get_settings
 from app.db.session import get_db
@@ -40,7 +40,7 @@ router = APIRouter(prefix="/ai", tags=["ai-extraction"])
 def extract_referral_from_conversation_endpoint(
     conversation_id: uuid.UUID,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
     ai_provider: AIProviderClient | None = Depends(get_optional_ai_provider),
 ) -> ReferralDraftDetailResponse:
@@ -83,7 +83,7 @@ def list_referral_drafts_endpoint(
     is_validated: bool | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDraftListResponse:
     """Return paginated referral drafts strictly scoped to the calling Referring Liaison."""
@@ -111,7 +111,7 @@ def list_referral_drafts_endpoint(
 )
 def read_referral_draft_detail_endpoint(
     draft_id: uuid.UUID,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDraftDetailResponse:
     """Retrieve structured referral draft fields and review state."""
@@ -132,7 +132,7 @@ def patch_referral_draft_endpoint(
     draft_id: uuid.UUID,
     payload: ReferralDraftPatchRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDraftDetailResponse:
     """Update extracted draft values while preserving original AI-extracted snapshots."""
@@ -165,7 +165,7 @@ def patch_referral_draft_endpoint(
 def reextract_referral_draft_endpoint(
     draft_id: uuid.UUID,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
     ai_provider: AIProviderClient | None = Depends(get_optional_ai_provider),
 ) -> ReferralDraftDetailResponse:

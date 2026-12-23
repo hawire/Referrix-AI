@@ -19,18 +19,43 @@ from app.services.ai.base import (
     AIStructuredCompletionRequest,
     AIStructuredCompletionResponse,
     AITokenUsage,
+    AIToolCall,
+    AIToolDeclaration,
+    AIToolError,
+    AIToolExecutionError,
+    AIToolNotAllowedError,
+    AIToolResponsePart,
+    AIToolValidationError,
     parse_retry_after_seconds,
     parse_strict_json_object,
     sanitize_provider_error_text,
+    sanitize_tool_data,
+    sanitize_untrusted_text,
 )
+from app.services.ai.db_tools import build_database_tool_registry
 from app.services.ai.factory import (
     create_ai_provider,
     create_extraction_provider,
     get_ai_provider_status,
     get_extraction_provider_status,
 )
+from app.services.ai.sources import build_assistant_source_attribution
 from app.services.ai.gemini_provider import GeminiProvider
 from app.services.ai.openai_provider import OpenAIChatProvider
+from app.services.ai.privacy import (
+    detect_suspected_identifying_categories,
+    redact_identifying_free_text,
+)
+from app.services.ai.tools import (
+    AIToolExecutionContext,
+    AIToolExecutionResult,
+    AIToolRegistry,
+    ApprovedAITool,
+    ExecutedToolRecord,
+    StrictToolInputModel,
+    ToolCallingRunResult,
+    run_tool_calling_completion,
+)
 
 __all__ = [
     "AIChatTurn",
@@ -51,13 +76,34 @@ __all__ = [
     "AIStructuredCompletionRequest",
     "AIStructuredCompletionResponse",
     "AITokenUsage",
+    "AIToolCall",
+    "AIToolDeclaration",
+    "AIToolError",
+    "AIToolExecutionContext",
+    "AIToolExecutionError",
+    "AIToolExecutionResult",
+    "AIToolNotAllowedError",
+    "AIToolRegistry",
+    "AIToolResponsePart",
+    "AIToolValidationError",
+    "ApprovedAITool",
+    "ExecutedToolRecord",
     "GeminiProvider",
     "OpenAIChatProvider",
+    "StrictToolInputModel",
+    "ToolCallingRunResult",
+    "build_assistant_source_attribution",
+    "build_database_tool_registry",
     "create_ai_provider",
     "create_extraction_provider",
+    "detect_suspected_identifying_categories",
     "get_ai_provider_status",
     "get_extraction_provider_status",
     "parse_retry_after_seconds",
     "parse_strict_json_object",
+    "redact_identifying_free_text",
+    "run_tool_calling_completion",
     "sanitize_provider_error_text",
+    "sanitize_tool_data",
+    "sanitize_untrusted_text",
 ]

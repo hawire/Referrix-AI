@@ -5,16 +5,25 @@ import json
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-AIRole = Literal["system", "user", "assistant"]
+AIRole = Literal["system", "user", "assistant", "tool"]
 
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
 _GOOG_HEADER_RE = re.compile(r"(x-goog-api-key:\s*)[A-Za-z0-9._\-]+", re.IGNORECASE)
 _SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b")
 _KPROJ_KEY_RE = re.compile(r"\bk-proj-[A-Za-z0-9_\-]{8,}\b")
 _G_KEY_RE = re.compile(r"\bAIza[A-Za-z0-9_\-]{12,}\b")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")
+_DB_URL_RE = re.compile(
+    r"\bpostgres(?:ql)?(?:\+[a-z0-9_]+)?://[^\s@\"']+@[^\s\"']+",
+    re.IGNORECASE,
+)
 _QUERY_KEY_RE = re.compile(r"([?&](?:key|api_key|token)=)[^&\s]+", re.IGNORECASE)
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s\"'<>|]+)")
+_POSIX_SYS_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9:])/(?:app|var|etc|home|Users|tmp|usr|opt|srv|root|proc)(?:/[^\s\"']+)+"
+)
 
 
 def sanitize_provider_error_text(raw: str, secrets: tuple[str | None, ...] = ()) -> str:
@@ -28,8 +37,34 @@ def sanitize_provider_error_text(raw: str, secrets: tuple[str | None, ...] = ())
     cleaned = _SK_KEY_RE.sub("[REDACTED_KEY]", cleaned)
     cleaned = _KPROJ_KEY_RE.sub("[REDACTED_KEY]", cleaned)
     cleaned = _G_KEY_RE.sub("[REDACTED_KEY]", cleaned)
+    cleaned = _JWT_RE.sub("[REDACTED_TOKEN]", cleaned)
+    cleaned = _DB_URL_RE.sub("[REDACTED_DB_URL]", cleaned)
     cleaned = _QUERY_KEY_RE.sub(r"\1[REDACTED]", cleaned)
     return cleaned.strip()
+
+
+def sanitize_untrusted_text(raw: str, secrets: tuple[str | None, ...] = ()) -> str:
+    """Redact credentials, JWTs, and internal filesystem paths from text."""
+    cleaned = sanitize_provider_error_text(raw, secrets)
+    cleaned = _WIN_PATH_RE.sub("[REDACTED_PATH]", cleaned)
+    cleaned = _POSIX_SYS_PATH_RE.sub("[REDACTED_PATH]", cleaned)
+    return cleaned
+
+
+def sanitize_tool_data(value: Any, secrets: tuple[str | None, ...] = ()) -> Any:
+    """Recursively sanitize strings inside tool outputs so secrets/paths never leak."""
+    if isinstance(value, str):
+        return sanitize_untrusted_text(value, secrets)
+    if isinstance(value, list):
+        return [sanitize_tool_data(item, secrets) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_tool_data(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): sanitize_tool_data(val, secrets)
+            for key, val in value.items()
+        }
+    return value
 
 
 def parse_retry_after_seconds(header_value: str | None) -> int | None:
@@ -43,11 +78,53 @@ def parse_retry_after_seconds(header_value: str | None) -> int | None:
     return parsed if parsed > 0 else None
 
 
+class AIToolDeclaration(BaseModel):
+    """Provider-independent schema defining an approved read-only AI tool."""
+
+    name: str = Field(min_length=2, max_length=64, pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    description: str = Field(min_length=1, max_length=1024)
+    parameters: dict[str, Any]
+
+
+class AIToolCall(BaseModel):
+    """Structured function/tool invocation requested by an AI provider."""
+
+    id: str | None = Field(default=None, max_length=120)
+    provider_call_id: str | None = Field(default=None, max_length=120)
+    name: str = Field(min_length=1, max_length=120)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    thought_signature: str | None = None
+
+
+class AIToolResponsePart(BaseModel):
+    """Structured function response returned to the AI provider after controlled execution."""
+
+    call_id: str | None = Field(default=None, max_length=120)
+    provider_call_id: str | None = Field(default=None, max_length=120)
+    name: str = Field(min_length=1, max_length=120)
+    response: dict[str, Any]
+
+
 class AIChatTurn(BaseModel):
-    """Single prompt message passed to an AI provider."""
+    """Single prompt, assistant, or tool-response turn passed to an AI provider."""
 
     role: AIRole
-    content: str = Field(min_length=1)
+    content: str = ""
+    tool_calls: list[AIToolCall] = Field(default_factory=list)
+    tool_results: list[AIToolResponsePart] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_turn_payload(self) -> "AIChatTurn":
+        if self.role in {"system", "user"}:
+            if len(self.content) < 1:
+                raise ValueError(f"Turn with role '{self.role}' requires non-empty content.")
+        elif self.role == "assistant":
+            if len(self.content) < 1 and not self.tool_calls:
+                raise ValueError("Assistant turn requires non-empty content or tool_calls.")
+        elif self.role == "tool":
+            if not self.tool_results:
+                raise ValueError("Tool turn requires at least one tool_results entry.")
+        return self
 
 
 class AICompletionRequest(BaseModel):
@@ -57,6 +134,9 @@ class AICompletionRequest(BaseModel):
     model: str | None = None
     max_tokens: int = Field(default=700, ge=64, le=4096)
     temperature: float = Field(default=0.2, ge=0.0, le=1.0)
+    tools: list[AIToolDeclaration] = Field(default_factory=list)
+    tool_mode: Literal["auto", "any", "none"] | None = None
+    timeout_seconds: float | None = Field(default=None, gt=0.0, le=300.0)
 
 
 class AITokenUsage(BaseModel):
@@ -68,14 +148,21 @@ class AITokenUsage(BaseModel):
 
 
 class AICompletionResponse(BaseModel):
-    """Validated assistant response returned by an AI provider."""
+    """Validated assistant response (text and/or tool calls) returned by an AI provider."""
 
-    content: str = Field(min_length=1)
+    content: str = ""
+    tool_calls: list[AIToolCall] = Field(default_factory=list)
     provider_name: str
     model_name: str
     finish_reason: str | None = None
     usage: AITokenUsage | None = None
     response_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_response_payload(self) -> "AICompletionResponse":
+        if not (self.content or "").strip() and not self.tool_calls:
+            raise ValueError("Assistant completion requires non-empty text or tool_calls.")
+        return self
 
 
 class AIStructuredCompletionRequest(BaseModel):
@@ -155,11 +242,28 @@ class AIProviderModelError(AIProviderUpstreamError):
     """Raised when the configured model is missing or inaccessible (HTTP 404)."""
 
 
+class AIToolError(AIProviderError):
+    """Base error raised for allowlist, schema validation, or controlled tool failures."""
+
+
+class AIToolNotAllowedError(AIToolError):
+    """Raised when a requested tool name is unknown, malformed, or not read-only."""
+
+
+class AIToolValidationError(AIToolError):
+    """Raised when tool arguments fail server-side schema validation."""
+
+
+class AIToolExecutionError(AIToolError):
+    """Raised when an approved read-only tool handler fails safely during execution."""
+
+
 class AIProviderClient(ABC):
     """Abstract interface decoupling conversation orchestration from concrete LLM vendors."""
 
     provider_name: str
     model_name: str
+    supports_tool_calling: bool = False
 
     @abstractmethod
     def generate_chat_completion(self, request: AICompletionRequest) -> AICompletionResponse:

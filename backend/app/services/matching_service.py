@@ -28,6 +28,7 @@ from app.schemas.matching import (
 from app.services.audit_service import record_audit_log
 from app.services.hospital_resource_service import serialize_hospital_resource
 from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
     LiaisonScopeForbiddenError,
     resolve_authorized_hospital_scope,
 )
@@ -77,7 +78,7 @@ def _resolve_match_criteria(
         )
         if draft is None:
             raise MatchingNotFoundError("Referral draft not found.")
-        if user.role == UserRole.REFERRING_LIAISON:
+        if user.role in LIAISON_USER_ROLES:
             try:
                 resolve_authorized_hospital_scope(
                     session,
@@ -96,7 +97,7 @@ def _resolve_match_criteria(
         if referring_hospital is None:
             raise MatchingNotFoundError("Referring hospital not found.")
 
-    if referring_hospital is None and user.role == UserRole.REFERRING_LIAISON:
+    if referring_hospital is None and user.role in LIAISON_USER_ROLES:
         try:
             referring_hospital, _ = resolve_authorized_hospital_scope(
                 session,
@@ -441,8 +442,8 @@ def select_draft_destination(
     user_agent: str | None = None,
 ) -> HospitalSummary:
     """Persist liaison-confirmed destination hospital selection on an owned referral draft."""
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise MatchingAccessDeniedError("Only Referring Liaisons may select a destination hospital.")
+    if user.role not in LIAISON_USER_ROLES:
+        raise MatchingAccessDeniedError("Only authorized hospital liaisons may select a destination hospital.")
 
     draft = session.scalar(
         select(ReferralDraft).where(ReferralDraft.id == draft_id)

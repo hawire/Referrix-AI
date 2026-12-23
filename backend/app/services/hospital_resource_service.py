@@ -16,7 +16,10 @@ from app.schemas.matching import (
     HospitalResourceUpdateRequest,
 )
 from app.services.audit_service import record_audit_log
-from app.services.hospital_scope_service import list_active_role_assignments
+from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
+    list_active_liaison_hospital_ids,
+)
 
 RESOURCE_STALE_HOURS = 72
 
@@ -92,15 +95,12 @@ def _assert_can_mutate_hospital_resources(
         raise ResourceNotFoundError("Hospital not found.")
     if user.role == UserRole.SUPER_ADMIN:
         return hospital
-    if user.role == UserRole.RECEIVING_LIAISON:
-        allowed = {
-            a.hospital_id
-            for a in list_active_role_assignments(session, user=user, required_role=LiaisonRole.RECEIVING)
-        }
+    if user.role in LIAISON_USER_ROLES:
+        allowed = list_active_liaison_hospital_ids(session, user=user)
         if hospital_id in allowed:
             return hospital
     raise ResourceAccessDeniedError(
-        "Only a Super Admin or an active Receiving Liaison for this hospital may update resources."
+        "Only a Super Admin or an active liaison assigned to this hospital may update resources."
     )
 
 

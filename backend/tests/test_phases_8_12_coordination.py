@@ -281,7 +281,7 @@ def test_complete_phases_8_through_12_referral_lifecycle(
     msg_res = api_client.post(
         f"/api/v1/ai/conversations/{conv_id}/messages",
         headers=_auth(ref_token),
-        json={"content": "52-year-old male Abebe Bikila Test (+251911000111), BP 160/95, chest pain needing cardiology."},
+        json={"content": "52-year-old male, BP 160/95, chest pain needing cardiology."},
     )
     assert msg_res.status_code == 201
 

@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import secrets
+from typing import Literal
 import uuid
 
 from sqlalchemy import func, or_, select
@@ -51,7 +52,10 @@ from app.services.audit_service import record_audit_log
 from app.services.document_service import _serialize_document
 from app.services.hospital_resource_service import serialize_hospital_resource
 from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
     LiaisonScopeForbiddenError,
+    expected_liaison_role_for_user,
+    list_active_liaison_hospital_ids,
     list_active_role_assignments,
     resolve_authorized_hospital_scope,
 )
@@ -219,9 +223,39 @@ def serialize_transfer(tr: Transfer) -> TransferResponse:
     )
 
 
-def _compute_allowed_actions(user: User, referral: Referral) -> list[str]:
+def assert_not_referral_creator_for_receiving_action(
+    referral: Referral,
+    user: User,
+    action_description: str,
+) -> None:
+    """Prevent a referral's creator from performing receiving-side actions on it."""
+    if referral.created_by_user_id == user.id:
+        raise ReferralAccessDeniedError(
+            f"Self-review restriction: you cannot {action_description} a referral you "
+            "personally created. Another authorized liaison at the receiving hospital "
+            "must perform this action."
+        )
+
+
+def _compute_allowed_actions(
+    user: User,
+    referral: Referral,
+    allowed_hospital_ids: set[uuid.UUID] | None = None,
+) -> list[str]:
+    if user.role not in LIAISON_USER_ROLES:
+        return []
+
+    hospital_ids = allowed_hospital_ids if allowed_hospital_ids is not None else set()
     actions: list[str] = []
-    if user.role == UserRole.REFERRING_LIAISON:
+
+    is_referring_side = referral.referring_hospital_id in hospital_ids
+    is_receiving_side = (
+        referral.status != ReferralStatus.REFERRAL_DRAFT
+        and referral.current_receiving_hospital_id in hospital_ids
+    )
+    is_creator = referral.created_by_user_id == user.id
+
+    if is_referring_side:
         if referral.status == ReferralStatus.ADDITIONAL_INFO_REQUESTED:
             actions.append("provide_info")
         if referral.status in {
@@ -236,9 +270,16 @@ def _compute_allowed_actions(user: User, referral: Referral) -> list[str]:
             ReferralStatus.APPOINTMENT_CONFIRMED,
         }:
             actions.append("coordinate_transfer")
+        if referral.status in {
+            ReferralStatus.ACCEPTED,
+            ReferralStatus.APPOINTMENT_CONFIRMED,
+            ReferralStatus.TRANSFER_COORDINATED,
+        }:
+            actions.append("update_transfer")
         if referral.status not in {ReferralStatus.COMPLETED, ReferralStatus.CANCELLED}:
             actions.append("cancel")
-    elif user.role == UserRole.RECEIVING_LIAISON:
+
+    if is_receiving_side and not is_creator:
         if referral.status == ReferralStatus.REFERRAL_SUBMITTED:
             actions.append("mark_under_review")
         if referral.status in {
@@ -251,9 +292,11 @@ def _compute_allowed_actions(user: User, referral: Referral) -> list[str]:
             ReferralStatus.ACCEPTED,
             ReferralStatus.APPOINTMENT_CONFIRMED,
             ReferralStatus.TRANSFER_COORDINATED,
+            ReferralStatus.HANDOVER,
         }:
             actions.extend(["manage_appointments", "update_transfer"])
-    return actions
+
+    return list(dict.fromkeys(actions))
 
 
 def _load_scoped_referral(
@@ -261,8 +304,9 @@ def _load_scoped_referral(
     *,
     user: User,
     referral_id: uuid.UUID,
+    required_side: Literal["referring", "receiving", "any"] = "any",
     for_update: bool = False,
-) -> tuple[Referral, list[uuid.UUID]]:
+) -> tuple[Referral, set[uuid.UUID]]:
     stmt = (
         select(Referral)
         .options(
@@ -295,36 +339,40 @@ def _load_scoped_referral(
     if referral is None:
         raise ReferralNotFoundError("Referral not found.")
 
-    if user.role == UserRole.REFERRING_LIAISON:
-        allowed_ids = [
-            a.hospital_id
-            for a in list_active_role_assignments(
-                session, user=user, required_role=LiaisonRole.REFERRING
-            )
-        ]
-        if referral.referring_hospital_id not in allowed_ids:
+    if user.role not in LIAISON_USER_ROLES:
+        raise ReferralAccessDeniedError("Only authorized hospital liaisons may access referrals.")
+
+    allowed_ids = list_active_liaison_hospital_ids(session, user=user)
+    if not allowed_ids:
+        raise ReferralAccessDeniedError(
+            "Access denied: no active hospital assignment is configured for your account."
+        )
+
+    is_referring_side = referral.referring_hospital_id in allowed_ids
+    is_receiving_side = (
+        referral.status != ReferralStatus.REFERRAL_DRAFT
+        and referral.current_receiving_hospital_id in allowed_ids
+    )
+
+    if required_side == "referring":
+        if not is_referring_side:
             raise ReferralAccessDeniedError(
                 "Access denied: referral belongs to a hospital outside your referring assignments."
             )
         return referral, allowed_ids
 
-    if user.role == UserRole.RECEIVING_LIAISON:
-        allowed_ids = [
-            a.hospital_id
-            for a in list_active_role_assignments(
-                session, user=user, required_role=LiaisonRole.RECEIVING
-            )
-        ]
-        if (
-            referral.status == ReferralStatus.REFERRAL_DRAFT
-            or referral.current_receiving_hospital_id not in allowed_ids
-        ):
+    if required_side == "receiving":
+        if not is_receiving_side:
             raise ReferralAccessDeniedError(
                 "Access denied: referral is not currently routed to your assigned receiving hospital."
             )
         return referral, allowed_ids
 
-    raise ReferralAccessDeniedError("Only authorized hospital liaisons may access referrals.")
+    if not (is_referring_side or is_receiving_side):
+        raise ReferralAccessDeniedError(
+            "Access denied: referral is outside your active hospital assignments."
+        )
+    return referral, allowed_ids
 
 
 def _serialize_referral_summary(ref: Referral) -> ReferralSummaryResponse:
@@ -360,6 +408,7 @@ def _serialize_referral_detail(
     *,
     user: User,
     ref: Referral,
+    allowed_hospital_ids: set[uuid.UUID] | None = None,
 ) -> ReferralDetailResponse:
     audit_logs = list(
         session.scalars(
@@ -467,7 +516,13 @@ def _serialize_referral_detail(
             )
             for log in audit_logs
         ],
-        allowed_next_actions=_compute_allowed_actions(user, ref),
+        allowed_next_actions=_compute_allowed_actions(
+            user,
+            ref,
+            allowed_hospital_ids
+            if allowed_hospital_ids is not None
+            else list_active_liaison_hospital_ids(session, user=user),
+        ),
         created_at=ref.created_at,
         updated_at=ref.updated_at,
     )
@@ -484,19 +539,16 @@ def submit_referral_from_draft(
 ) -> ReferralDetailResponse:
     """Transactionally submit a confirmed referral draft, preventing duplicates and linking documents."""
     cfg = settings or get_settings()
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ReferralAccessDeniedError("Only Referring Liaisons may submit referrals.")
+    if user.role not in LIAISON_USER_ROLES:
+        raise ReferralAccessDeniedError("Only authorized hospital liaisons may submit referrals.")
     if not payload.confirm_information:
         raise ReferralValidationError(
             "Explicit liaison confirmation (confirm_information=true) is required before submitting."
         )
 
-    allowed_ids = {
-        a.hospital_id
-        for a in list_active_role_assignments(session, user=user, required_role=LiaisonRole.REFERRING)
-    }
+    allowed_ids = list_active_liaison_hospital_ids(session, user=user)
     if not allowed_ids:
-        raise ReferralAccessDeniedError("No active referring hospital assignment is configured.")
+        raise ReferralAccessDeniedError("No active hospital assignment is configured.")
 
     # Row-level lock guarantees duplicate requests cannot double-submit the same draft.
     draft = session.scalar(
@@ -657,6 +709,7 @@ def list_scoped_referrals(
     *,
     user: User,
     hospital_id: uuid.UUID | None = None,
+    scope: LiaisonRole | None = None,
     status_filter: ReferralStatus | None = None,
     urgency_level: UrgencyLevel | None = None,
     search: str | None = None,
@@ -665,13 +718,7 @@ def list_scoped_referrals(
 ) -> ReferralListResponse:
     """Return paginated hospital-isolated outgoing (referring) or incoming (receiving) referrals."""
     try:
-        if user.role == UserRole.REFERRING_LIAISON:
-            role_scope = LiaisonRole.REFERRING
-        elif user.role == UserRole.RECEIVING_LIAISON:
-            role_scope = LiaisonRole.RECEIVING
-        else:
-            raise ReferralAccessDeniedError("Only hospital liaisons may list clinical referrals.")
-
+        role_scope = scope or expected_liaison_role_for_user(user)
         selected_hospital, active_assignments = resolve_authorized_hospital_scope(
             session,
             user=user,
@@ -737,8 +784,13 @@ def get_referral_detail(
     referral_id: uuid.UUID,
 ) -> ReferralDetailResponse:
     """Return full authorized referral details within caller hospital scope."""
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id)
-    return _serialize_referral_detail(session, user=user, ref=ref)
+    ref, allowed_ids = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="any",
+    )
+    return _serialize_referral_detail(session, user=user, ref=ref, allowed_hospital_ids=allowed_ids)
 
 
 def mark_referral_under_review(
@@ -750,11 +802,15 @@ def mark_referral_under_review(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> ReferralDetailResponse:
-    """Acknowledge receipt of a submitted referral by a receiving liaison."""
-    if user.role != UserRole.RECEIVING_LIAISON:
-        raise ReferralAccessDeniedError("Only Receiving Liaisons may mark a referral under review.")
-
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    """Acknowledge receipt of a submitted referral by a receiving-hospital liaison."""
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="receiving",
+        for_update=True,
+    )
+    assert_not_referral_creator_for_receiving_action(ref, user, "mark as under review")
     validate_referral_transition(ref.status, ReferralStatus.RECEIVING_HOSPITAL_REVIEW)
 
     ref.status = ReferralStatus.RECEIVING_HOSPITAL_REVIEW
@@ -784,8 +840,8 @@ def mark_referral_under_review(
         user_agent=user_agent,
     )
     session.commit()
-    loaded, _ = _load_scoped_referral(session, user=user, referral_id=ref.id)
-    return _serialize_referral_detail(session, user=user, ref=loaded)
+    loaded, allowed_ids = _load_scoped_referral(session, user=user, referral_id=ref.id)
+    return _serialize_referral_detail(session, user=user, ref=loaded, allowed_hospital_ids=allowed_ids)
 
 
 def record_receiving_decision(
@@ -799,9 +855,6 @@ def record_receiving_decision(
     user_agent: str | None = None,
 ) -> ReferralDetailResponse:
     """Record receiving liaison decision (Accept, Reject with reason, or Request Info)."""
-    if user.role != UserRole.RECEIVING_LIAISON:
-        raise ReferralAccessDeniedError("Only Receiving Liaisons may record intake decisions.")
-
     if payload.decision not in {
         ReferralDecision.ACCEPTED,
         ReferralDecision.REJECTED,
@@ -815,7 +868,23 @@ def record_receiving_decision(
     if payload.decision == ReferralDecision.ADDITIONAL_INFO_REQUESTED and not clean_reason:
         raise ReferralValidationError("Specify what additional information is requested.")
 
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="receiving",
+        for_update=True,
+    )
+    decision_action_labels = {
+        ReferralDecision.ACCEPTED: "accept or approve",
+        ReferralDecision.REJECTED: "reject",
+        ReferralDecision.ADDITIONAL_INFO_REQUESTED: "request additional information for",
+    }
+    assert_not_referral_creator_for_receiving_action(
+        ref,
+        user,
+        decision_action_labels[payload.decision],
+    )
     target_status = {
         ReferralDecision.ACCEPTED: ReferralStatus.ACCEPTED,
         ReferralDecision.REJECTED: ReferralStatus.REJECTED,
@@ -921,11 +990,14 @@ def provide_additional_info(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> ReferralDetailResponse:
-    """Allow Referring Liaison to answer a receiving hospital's request for clarification."""
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ReferralAccessDeniedError("Only Referring Liaisons may submit requested clarifications.")
-
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    """Allow a referring-hospital liaison to answer a receiving hospital's request for clarification."""
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="referring",
+        for_update=True,
+    )
     if ref.status != ReferralStatus.ADDITIONAL_INFO_REQUESTED:
         raise ReferralConflictError(
             "Additional clarification can only be submitted when status is ADDITIONAL_INFO_REQUESTED."
@@ -985,10 +1057,12 @@ def get_alternative_hospital_candidates(
     referral_id: uuid.UUID,
 ) -> AlternativeMatchResponse:
     """Identify alternative suitable hospitals reusing Phase 9 verified resource matching."""
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ReferralAccessDeniedError("Only Referring Liaisons may coordinate alternative hospitals.")
-
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id)
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="referring",
+    )
     excluded = sorted({att.receiving_hospital_id for att in ref.destination_attempts} | {ref.referring_hospital_id})
 
     latest_rejection = next(
@@ -1039,12 +1113,16 @@ def reroute_referral_to_alternative_hospital(
     user_agent: str | None = None,
 ) -> ReferralDetailResponse:
     """Safely reroute a referral to a confirmed alternative hospital, preserving full attempt history."""
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ReferralAccessDeniedError("Only Referring Liaisons may reroute referrals.")
     if not payload.confirm_reroute:
         raise ReferralValidationError("Explicit human confirmation (confirm_reroute=true) is required.")
 
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="referring",
+        for_update=True,
+    )
     if ref.status not in {
         ReferralStatus.REJECTED,
         ReferralStatus.ALTERNATIVE_COORDINATION,
@@ -1168,11 +1246,14 @@ def cancel_referral(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> ReferralDetailResponse:
-    """Cancel an active non-terminal referral by the owning Referring Liaison."""
-    if user.role != UserRole.REFERRING_LIAISON:
-        raise ReferralAccessDeniedError("Only Referring Liaisons may cancel outgoing referrals.")
-
-    ref, _ = _load_scoped_referral(session, user=user, referral_id=referral_id, for_update=True)
+    """Cancel an active non-terminal referral by an authorized referring-hospital liaison."""
+    ref, _ = _load_scoped_referral(
+        session,
+        user=user,
+        referral_id=referral_id,
+        required_side="referring",
+        for_update=True,
+    )
     validate_referral_transition(ref.status, ReferralStatus.CANCELLED)
 
     now = datetime.now(timezone.utc)

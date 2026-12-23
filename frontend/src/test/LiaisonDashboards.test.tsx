@@ -361,30 +361,28 @@ describe('Phase 5: Referring & Receiving Liaison Dashboards', () => {
     expect(recSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('enforces role-based protection across Referring, Receiving, and Super Admin dashboards', async () => {
-    // 1. Referring Liaison blocked from /receiving
+  it('allows any liaison access to both Referring and Receiving dashboards while keeping Super Admin separated', async () => {
+    // 1. Legacy REFERRING_LIAISON account can open /receiving cleanly
+    vi.spyOn(liaisonApi, 'fetchReceivingDashboard').mockResolvedValue(RECEIVING_FH_PAYLOAD);
     authenticateAs(REFERRING_USER);
     const refToRec = renderRoute('/receiving');
     await waitFor(() => {
-      expect(screen.getByText('Access Restricted')).toBeInTheDocument();
+      expect(screen.getByText('Receiving Hospital Dashboard')).toBeInTheDocument();
     });
-    expect(screen.getByRole('link', { name: /Return to Your Workspace/i })).toHaveAttribute(
-      'href',
-      '/referring'
-    );
+    expect(screen.getAllByRole('link', { name: /Referring Dashboard/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole('link', { name: /Incoming Referrals/i }).length).toBeGreaterThanOrEqual(1);
     refToRec.unmount();
     vi.restoreAllMocks();
 
-    // 2. Receiving Liaison blocked from /referring
+    // 2. Legacy RECEIVING_LIAISON account can open /referring cleanly
+    vi.spyOn(liaisonApi, 'fetchReferringDashboard').mockResolvedValue(REFERRING_TASH_PAYLOAD);
     authenticateAs(RECEIVING_USER);
     const recToRef = renderRoute('/referring');
     await waitFor(() => {
-      expect(screen.getByText('Access Restricted')).toBeInTheDocument();
+      expect(screen.getByText('Referring Hospital Dashboard')).toBeInTheDocument();
     });
-    expect(screen.getByRole('link', { name: /Return to Your Workspace/i })).toHaveAttribute(
-      'href',
-      '/receiving'
-    );
+    expect(screen.getAllByRole('link', { name: /Create Referral Manually/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole('link', { name: /Outgoing Referrals/i }).length).toBeGreaterThanOrEqual(1);
     recToRef.unmount();
     vi.restoreAllMocks();
 
@@ -395,6 +393,12 @@ describe('Phase 5: Referring & Receiving Liaison Dashboards', () => {
       expect(screen.getByText('Access Restricted')).toBeInTheDocument();
     });
     adminToRef.unmount();
+
+    const adminToRec = renderRoute('/receiving');
+    await waitFor(() => {
+      expect(screen.getByText('Access Restricted')).toBeInTheDocument();
+    });
+    adminToRec.unmount();
 
     vi.spyOn(adminApi, 'fetchAdminOverview').mockResolvedValue({
       stats: {

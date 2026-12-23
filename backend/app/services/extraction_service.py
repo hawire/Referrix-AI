@@ -47,7 +47,9 @@ from app.services.ai.factory import create_extraction_provider
 from app.services.ai_memory_service import estimate_text_tokens, sanitize_user_message_text
 from app.services.audit_service import record_audit_log
 from app.services.hospital_scope_service import (
+    LIAISON_USER_ROLES,
     LiaisonScopeForbiddenError,
+    list_active_liaison_assignments,
     list_active_role_assignments,
     resolve_authorized_hospital_scope,
 )
@@ -72,18 +74,18 @@ def _require_referring_assignments(
 ) -> list[HospitalLiaisonAssignment]:
     from app.models.enums import UserRole
 
-    if user.role != UserRole.REFERRING_LIAISON:
+    if user.role not in LIAISON_USER_ROLES:
         raise ExtractionAccessDeniedError(
-            "Only authorized Referring Liaisons may extract or manage referral drafts."
+            "Only authorized hospital liaisons may extract or manage referral drafts."
         )
-    assignments = list_active_role_assignments(
+    assignments = list_active_liaison_assignments(
         session,
         user=user,
-        required_role=LiaisonRole.REFERRING,
+        preferred_role=LiaisonRole.REFERRING,
     )
     if not assignments:
         raise ExtractionAccessDeniedError(
-            "Access denied: no active referring hospital assignment is configured for your account."
+            "Access denied: no active hospital assignment is configured for your account."
         )
     return assignments
 

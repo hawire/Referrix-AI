@@ -132,9 +132,10 @@ def test_liaison_dashboard_auth_role_assignment_and_inactive_restrictions(
         == 403
     )
 
-    # Assign ONLY a RECEIVING responsibility to that REFERRING_LIAISON account:
-    # must NOT satisfy Referring dashboard (not interchangeable!) and global role blocks Receiving.
-    api_client.post(
+    # Assign a RECEIVING responsibility at UOG to this liaison account:
+    # under unified dual-capability, any active assignment at an active hospital grants both
+    # Referring & Receiving dashboard access at UOG, while unassigned hospitals remain 403.
+    uog_assign = api_client.post(
         f"/api/v1/admin/users/{unassigned_ref['id']}/assignments",
         headers=_auth_header(admin_token),
         json={
@@ -142,23 +143,24 @@ def test_liaison_dashboard_auth_role_assignment_and_inactive_restrictions(
             "liaison_role": LiaisonRole.RECEIVING.value,
             "is_primary": False,
         },
-    )
+    ).json()
     assert (
         api_client.get(
             "/api/v1/liaison/dashboard/referring",
             headers=_auth_header(unassigned_token),
         ).status_code
-        == 403
+        == 200
     )
     assert (
         api_client.get(
             "/api/v1/liaison/dashboard/receiving",
             headers=_auth_header(unassigned_token),
         ).status_code
-        == 403
+        == 200
     )
 
-    # Now add a matching active REFERRING assignment at TASH -> Referring succeeds; UOG still 403
+    # Now add an active primary assignment at TASH -> primary switches to TASH cleanly;
+    # unassigned hospital DM still -> 403 (check via query param below)
     tash_ref_assign = api_client.post(
         f"/api/v1/admin/users/{unassigned_ref['id']}/assignments",
         headers=_auth_header(admin_token),
@@ -176,7 +178,7 @@ def test_liaison_dashboard_auth_role_assignment_and_inactive_restrictions(
     assert empty_dash.status_code == 200
     payload = empty_dash.json()
     assert payload["selected_hospital"]["id"] == str(tash.id)
-    assert [a["hospital_id"] for a in payload["active_assignments"]] == [str(tash.id)]
+    assert {a["hospital_id"] for a in payload["active_assignments"]} == {str(tash.id), str(uog.id)}
     assert payload["referral_data_available"] is False
     assert payload["availability_notice"] is not None
     assert payload["stats"]["total_referrals"] == 0
@@ -184,7 +186,12 @@ def test_liaison_dashboard_auth_role_assignment_and_inactive_restrictions(
     assert payload["recent_activity"] == []
     assert "hashed_password" not in json.dumps(payload)
 
-    # Attempting to select UOG (which has only RECEIVING assignment) on Referring dashboard -> 403
+    # Deactivate UOG assignment so UOG access is immediately revoked -> 403
+    api_client.patch(
+        f"/api/v1/admin/assignments/{uog_assign['id']}/status",
+        headers=_auth_header(admin_token),
+        json={"is_active": False},
+    )
     assert (
         api_client.get(
             f"/api/v1/liaison/dashboard/referring?hospital_id={uog.id}",
@@ -469,10 +476,17 @@ def test_referring_and_receiving_dashboards_multi_hospital_isolation_and_metrics
         == 403
     )
 
-    # Referring Liaison cannot view Receiving Dashboard -> 403
+    # Dual-capability: ref_token can view Receiving Dashboard scoped to assigned TASH (200),
+    # while unassigned hospital DM remains blocked (403)
+    ref_rec_dash = api_client.get(
+        "/api/v1/liaison/dashboard/receiving",
+        headers=_auth_header(ref_token),
+    )
+    assert ref_rec_dash.status_code == 200
+    assert ref_rec_dash.json()["selected_hospital"]["id"] == str(tash.id)
     assert (
         api_client.get(
-            "/api/v1/liaison/dashboard/receiving",
+            f"/api/v1/liaison/dashboard/receiving?hospital_id={dm.id}",
             headers=_auth_header(ref_token),
         ).status_code
         == 403
@@ -503,10 +517,17 @@ def test_referring_and_receiving_dashboards_multi_hospital_isolation_and_metrics
     assert "REF-TASH-004" not in fh_codes
     assert "clinical_summary" not in json.dumps(fh_data)
 
-    # Receiving Liaison cannot access Referring Dashboard or unassigned hospital -> 403
+    # Dual-capability: FH liaison can view Referring Dashboard strictly for assigned FH-CSH (200),
+    # while unassigned hospital TASH remains blocked (403) on both dashboards
+    rec_ref_dash = api_client.get(
+        "/api/v1/liaison/dashboard/referring",
+        headers=_auth_header(rec_token),
+    )
+    assert rec_ref_dash.status_code == 200
+    assert rec_ref_dash.json()["selected_hospital"]["id"] == str(fh.id)
     assert (
         api_client.get(
-            "/api/v1/liaison/dashboard/referring",
+            f"/api/v1/liaison/dashboard/referring?hospital_id={tash.id}",
             headers=_auth_header(rec_token),
         ).status_code
         == 403

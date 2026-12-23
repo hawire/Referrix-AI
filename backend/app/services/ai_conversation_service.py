@@ -1,6 +1,7 @@
 """Business logic for persistent AI conversations, ownership isolation, and safety auditing."""
 
 from datetime import datetime, timezone
+import time
 import uuid
 
 from sqlalchemy import func, select
@@ -28,7 +29,15 @@ from app.services.ai.base import (
     AIProviderContextLimitError,
     AIProviderError,
 )
+from app.services.ai.db_tools import build_database_tool_registry
 from app.services.ai.factory import create_ai_provider, get_ai_provider_status
+from app.services.ai.privacy import detect_suspected_identifying_categories
+from app.services.ai.sources import build_assistant_source_attribution
+from app.services.ai.tools import (
+    AIToolExecutionContext,
+    AIToolRegistry,
+    run_tool_calling_completion,
+)
 from app.services.ai_memory_service import (
     MAX_USER_MESSAGE_CHARS,
     assemble_context_window,
@@ -480,6 +489,11 @@ def _record_ai_failure_audit(
     session.commit()
 
 
+def get_default_ai_tool_registry() -> AIToolRegistry:
+    """Return the default AI tool registry wired to strictly read-only database tools."""
+    return build_database_tool_registry()
+
+
 def send_message(
     session: Session,
     *,
@@ -488,12 +502,13 @@ def send_message(
     raw_content: str,
     settings: Settings | None = None,
     ai_provider: AIProviderClient | None = None,
+    tool_registry: AIToolRegistry | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> SendMessageResponse:
     """Validate ownership/input, build bounded memory context, call AI provider, and persist turn."""
     cfg = settings or get_settings()
-    conversation, required_role, _ = _load_owned_authorized_conversation(
+    conversation, required_role, active_assignments = _load_owned_authorized_conversation(
         session,
         user=user,
         conversation_id=conversation_id,
@@ -510,6 +525,28 @@ def send_message(
     if len(cleaned_content) > MAX_USER_MESSAGE_CHARS:
         raise ConversationValidationError(
             f"Message content exceeds the {MAX_USER_MESSAGE_CHARS}-character limit."
+        )
+
+    suspected_pii = detect_suspected_identifying_categories(cleaned_content)
+    if suspected_pii:
+        record_audit_log(
+            session,
+            actor_user_id=user.id,
+            hospital_id=conversation.hospital_id,
+            action="AI_PII_MESSAGE_BLOCKED",
+            resource_type="conversation",
+            resource_id=str(conversation.id),
+            outcome="FAILURE",
+            details={"detected_categories": suspected_pii},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        session.commit()
+        categories_text = ", ".join(suspected_pii)
+        raise ConversationValidationError(
+            f"Message rejected: suspected direct patient identifying information ({categories_text}) detected. "
+            "Do not enter patient names, identification numbers, phone numbers, email addresses, "
+            "dates of birth, or street addresses; use non-identifying clinical descriptions instead."
         )
 
     try:
@@ -534,6 +571,7 @@ def send_message(
     )
     next_seq = (existing_messages[-1].sequence_number + 1) if existing_messages else 1
 
+    assigned_hospitals = [a.hospital for a in active_assignments if a.hospital is not None]
     context = assemble_context_window(
         conversation=conversation,
         history_messages=existing_messages,
@@ -541,6 +579,30 @@ def send_message(
         hospital=conversation.hospital,
         liaison_role=required_role,
         settings=cfg,
+        authorized_hospitals=assigned_hospitals,
+    )
+
+    if tool_registry is not None:
+        active_registry = tool_registry
+    elif getattr(provider, "supports_tool_calling", False):
+        active_registry = get_default_ai_tool_registry()
+    else:
+        active_registry = AIToolRegistry()
+
+    tool_context = AIToolExecutionContext(
+        user_id=user.id,
+        hospital_id=conversation.hospital_id,
+        authorized_hospital_ids=frozenset(a.hospital_id for a in active_assignments),
+        conversation_id=conversation.id,
+        db=session,
+        user=user,
+        secrets_to_redact=(
+            cfg.GEMINI_API_KEY,
+            cfg.OPENAI_API_KEY,
+            cfg.AI_API_KEY,
+            cfg.JWT_SECRET_KEY,
+            cfg.DATABASE_URL,
+        ),
     )
 
     completion_request = AICompletionRequest(
@@ -550,8 +612,18 @@ def send_message(
         temperature=cfg.AI_TEMPERATURE,
     )
 
+    total_time_budget = min(max(cfg.AI_TIMEOUT_SECONDS * 2.0, 30.0), 120.0)
+    shared_deadline = time.monotonic() + total_time_budget
     try:
-        completion = provider.generate_chat_completion(completion_request)
+        tool_run = run_tool_calling_completion(
+            provider=provider,
+            request=completion_request,
+            registry=active_registry,
+            context=tool_context,
+            max_execution_seconds=total_time_budget,
+            deadline_monotonic=shared_deadline,
+        )
+        completion = tool_run.response
     except AIProviderContextLimitError:
         tighter_limit = max(0, min(4, context.context_messages_used - 2))
         context = assemble_context_window(
@@ -562,6 +634,7 @@ def send_message(
             liaison_role=required_role,
             settings=cfg,
             max_recent_override=tighter_limit,
+            authorized_hospitals=assigned_hospitals,
         )
         retry_request = AICompletionRequest(
             messages=context.turns,
@@ -570,7 +643,15 @@ def send_message(
             temperature=cfg.AI_TEMPERATURE,
         )
         try:
-            completion = provider.generate_chat_completion(retry_request)
+            tool_run = run_tool_calling_completion(
+                provider=provider,
+                request=retry_request,
+                registry=active_registry,
+                context=tool_context,
+                max_execution_seconds=total_time_budget,
+                deadline_monotonic=shared_deadline,
+            )
+            completion = tool_run.response
         except AIProviderError as exc:
             _record_ai_failure_audit(
                 session,
@@ -594,6 +675,35 @@ def send_message(
 
     now = datetime.now(timezone.utc)
     user_payload = {"prompt_injection_flagged": True} if injection_flagged else None
+    sources, retrieval_metadata = build_assistant_source_attribution(tool_run.executed_tools)
+    assistant_structured_payload: dict[str, object] = {
+        "advisory_only": True,
+        "is_ai_generated": True,
+        "provider": completion.provider_name,
+        "finish_reason": completion.finish_reason,
+        "context_messages_used": context.context_messages_used,
+        "context_summary_applied": context.summary_applied,
+        "retrieval_metadata": retrieval_metadata.model_dump(mode="json"),
+    }
+    if sources:
+        assistant_structured_payload["sources"] = [
+            src.model_dump(mode="json") for src in sources
+        ]
+    if tool_run.executed_tools:
+        succeeded_tools = [
+            record.tool_name for record in tool_run.executed_tools if record.status == "ok"
+        ]
+        failed_tools = [
+            record.tool_name for record in tool_run.executed_tools if record.status != "ok"
+        ]
+        assistant_structured_payload["tools_executed"] = succeeded_tools
+        if failed_tools:
+            assistant_structured_payload["failed_tools"] = failed_tools
+        assistant_structured_payload["tool_executions"] = [
+            {"tool_name": record.tool_name, "status": record.status}
+            for record in tool_run.executed_tools
+        ]
+        assistant_structured_payload["tool_rounds"] = tool_run.rounds_executed
 
     user_message = ConversationMessage(
         conversation_id=conversation.id,
@@ -611,14 +721,7 @@ def send_message(
         content=completion.content,
         model_name=completion.model_name,
         token_usage=completion.usage.model_dump() if completion.usage is not None else None,
-        structured_payload={
-            "advisory_only": True,
-            "is_ai_generated": True,
-            "provider": completion.provider_name,
-            "finish_reason": completion.finish_reason,
-            "context_messages_used": context.context_messages_used,
-            "context_summary_applied": context.summary_applied,
-        },
+        structured_payload=assistant_structured_payload,
     )
     session.add_all([user_message, assistant_message])
 
@@ -648,6 +751,16 @@ def send_message(
             "context_messages_used": context.context_messages_used,
             "context_summary_applied": context.summary_applied,
             "prompt_injection_flagged": injection_flagged,
+            "tools_executed_count": len(tool_run.executed_tools),
+            "tools_succeeded_count": sum(1 for r in tool_run.executed_tools if r.status == "ok"),
+            "tools_failed_count": sum(1 for r in tool_run.executed_tools if r.status != "ok"),
+            "sources_count": len(sources),
+            "retrieval_status": retrieval_metadata.retrieval_status,
+            "tool_rounds": tool_run.rounds_executed,
+            "tool_executions": [
+                {"tool_name": r.tool_name, "status": r.status}
+                for r in tool_run.executed_tools
+            ],
         },
         ip_address=ip_address,
         user_agent=user_agent,

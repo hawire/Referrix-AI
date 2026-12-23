@@ -274,16 +274,24 @@ def test_complete_manual_referral_without_ai_and_chatbot_failure_isolation(
     assert specs_resp.status_code == 200
     assert any(s["name"] == "Cardiology" for s in specs_resp.json())
 
-    # Security: unauthenticated -> 401; receiving liaison / admin -> 403; hospital spoofing -> 403
+    # Security: unauthenticated -> 401; Super Admin -> 403; hospital spoofing -> 403;
+    # dual-capability liaison (recv_tash_token) may initiate manual drafts at their own hospital (TASH)
     assert no_ai_client.post("/api/v1/referrals/manual-drafts", json={}).status_code == 401
     assert (
         no_ai_client.post(
             "/api/v1/referrals/manual-drafts",
-            headers=_auth(recv_tash_token),
+            headers=_auth(admin_token),
             json={},
         ).status_code
         == 403
     )
+    recv_own_draft = no_ai_client.post(
+        "/api/v1/referrals/manual-drafts",
+        headers=_auth(recv_tash_token),
+        json={"chief_complaint": "Outgoing case initiated by dual-capability liaison"},
+    )
+    assert recv_own_draft.status_code == 201
+    assert recv_own_draft.json()["referring_hospital"]["id"] == str(tash.id)
     assert (
         no_ai_client.post(
             "/api/v1/referrals/manual-drafts",

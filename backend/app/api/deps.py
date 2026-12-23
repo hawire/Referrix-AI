@@ -95,9 +95,9 @@ def require_roles(*allowed_roles: UserRole) -> Callable[[User], User]:
 
 
 require_super_admin = require_roles(UserRole.SUPER_ADMIN)
-require_referring_liaison = require_roles(UserRole.REFERRING_LIAISON)
-require_receiving_liaison = require_roles(UserRole.RECEIVING_LIAISON)
 require_any_liaison = require_roles(UserRole.REFERRING_LIAISON, UserRole.RECEIVING_LIAISON)
+require_referring_liaison = require_any_liaison
+require_receiving_liaison = require_any_liaison
 
 
 def verify_hospital_access(

@@ -9,14 +9,12 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     extract_request_audit_context,
     require_any_liaison,
-    require_receiving_liaison,
-    require_referring_liaison,
 )
 from app.api.v1.endpoints._ai_errors import raise_ai_provider_http_error
 from app.api.v1.endpoints.ai_conversations import get_optional_ai_provider
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.enums import ReferralStatus, UrgencyLevel
+from app.models.enums import LiaisonRole, ReferralStatus, UrgencyLevel
 from app.models.hospital import Specialty
 from app.models.user import User
 from app.schemas.extraction import ReferralDraftDetailResponse
@@ -74,7 +72,7 @@ router = APIRouter(prefix="/referrals", tags=["referrals"])
 def submit_referral_endpoint(
     payload: ReferralSubmitRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDetailResponse:
     """Transactionally submit a referral draft, preventing duplicates and linking documents."""
@@ -105,6 +103,7 @@ def submit_referral_endpoint(
 )
 def list_referrals_endpoint(
     hospital_id: uuid.UUID | None = Query(default=None),
+    scope: LiaisonRole | None = Query(default=None),
     status_filter: ReferralStatus | None = Query(default=None, alias="status"),
     urgency_level: UrgencyLevel | None = Query(default=None),
     search: str | None = Query(default=None, max_length=120),
@@ -119,6 +118,7 @@ def list_referrals_endpoint(
             db,
             user=current_user,
             hospital_id=hospital_id,
+            scope=scope,
             status_filter=status_filter,
             urgency_level=urgency_level,
             search=search,
@@ -154,7 +154,7 @@ def list_active_referral_specialties(
 def create_manual_referral_draft_endpoint(
     payload: ManualReferralDraftUpsertRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDraftDetailResponse:
     """Create and persist a structured manual referral draft for the liaison's authorized hospital."""
@@ -182,7 +182,7 @@ def update_manual_referral_draft_endpoint(
     draft_id: uuid.UUID,
     payload: ManualReferralDraftUpsertRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDraftDetailResponse:
     """Persist liaison edits to a manual or assisted referral draft cleanly without calling AI."""
@@ -214,7 +214,7 @@ def update_manual_referral_draft_endpoint(
 def extract_uploaded_referral_document_endpoint(
     payload: DocumentExtractionUploadRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
     ai_provider: AIProviderClient | None = Depends(get_optional_ai_provider),
 ) -> DocumentExtractionResultResponse:
@@ -269,7 +269,7 @@ def get_referral_detail_endpoint(
 def mark_under_review_endpoint(
     referral_id: uuid.UUID,
     request: Request,
-    current_user: User = Depends(require_receiving_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDetailResponse:
     """Transition SUBMITTED referral to RECEIVING_HOSPITAL_REVIEW."""
@@ -300,7 +300,7 @@ def record_decision_endpoint(
     referral_id: uuid.UUID,
     payload: ReceivingDecisionRequest,
     request: Request,
-    current_user: User = Depends(require_receiving_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDetailResponse:
     """Record receiving liaison decision strictly enforcing state transitions and reasons."""
@@ -334,7 +334,7 @@ def provide_info_endpoint(
     referral_id: uuid.UUID,
     payload: ReferringProvideInfoRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDetailResponse:
     """Respond to ADDITIONAL_INFO_REQUESTED and return referral to receiving review."""
@@ -364,7 +364,7 @@ def provide_info_endpoint(
 )
 def alternative_candidates_endpoint(
     referral_id: uuid.UUID,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> AlternativeMatchResponse:
     """Reuse Phase 9 verified resource matching excluding failed/prior destinations."""
@@ -385,7 +385,7 @@ def reroute_referral_endpoint(
     referral_id: uuid.UUID,
     payload: ReferralRerouteRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDetailResponse:
     """Confirm human-selected alternative hospital and record a new destination attempt."""
@@ -419,7 +419,7 @@ def cancel_referral_endpoint(
     referral_id: uuid.UUID,
     payload: ReferralCancelRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferralDetailResponse:
     """Withdraw a non-terminal referral by the owning Referring Liaison."""

@@ -1,5 +1,6 @@
 import { Bot, ShieldAlert, UserRound } from 'lucide-react';
 import type { ConversationMessage } from '../../types/ai';
+import { AIMessageSourcesPanel } from './AIMessageSourcesPanel';
 
 export function AIMessageBubble({ message }: { message: ConversationMessage }) {
   const isUser = message.role === 'USER';
@@ -39,6 +40,7 @@ export function AIMessageBubble({ message }: { message: ConversationMessage }) {
         <p className="whitespace-pre-wrap break-words leading-relaxed text-slate-800">
           {message.content}
         </p>
+        <AIMessageSourcesPanel message={message} />
         <div className="mt-2 flex items-center gap-1.5 border-t border-slate-100 pt-1.5 text-[11px] text-slate-500">
           <ShieldAlert className="h-3 w-3 shrink-0 text-amber-600" aria-hidden="true" />
           <span>Advisory coordination text — not a diagnosis or automated referral action.</span>

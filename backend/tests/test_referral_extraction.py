@@ -744,24 +744,43 @@ def test_extraction_validation_errors_provider_failures_and_strict_authorization
             == 422
         )
 
-    # 8. Role & ownership & hospital isolation checks
-    # Super Admin and Receiving Liaison denied (403)
-    for blocked_token in (admin_token, rec_token):
-        assert api_client.get("/api/v1/ai/referral-drafts", headers=_auth(blocked_token)).status_code == 403
-        assert (
-            api_client.post(
-                f"/api/v1/ai/conversations/{conv_id}/extract",
-                headers=_auth(blocked_token),
-            ).status_code
-            == 403
-        )
-        assert (
-            api_client.get(
-                f"/api/v1/ai/referral-drafts/{draft_id}",
-                headers=_auth(blocked_token),
-            ).status_code
-            == 403
-        )
+    # 8. Role, ownership & hospital isolation checks
+    # Super Admin denied (403) on all referral draft/extraction endpoints
+    assert api_client.get("/api/v1/ai/referral-drafts", headers=_auth(admin_token)).status_code == 403
+    assert (
+        api_client.post(
+            f"/api/v1/ai/conversations/{conv_id}/extract",
+            headers=_auth(admin_token),
+        ).status_code
+        == 403
+    )
+    assert (
+        api_client.get(
+            f"/api/v1/ai/referral-drafts/{draft_id}",
+            headers=_auth(admin_token),
+        ).status_code
+        == 403
+    )
+
+    # Other liaison (rec_token at UOG) can view their own (empty) draft list (200),
+    # but is strictly blocked (403) from ref1's conversation and draft
+    rec_drafts_resp = api_client.get("/api/v1/ai/referral-drafts", headers=_auth(rec_token))
+    assert rec_drafts_resp.status_code == 200
+    assert rec_drafts_resp.json()["total"] == 0
+    assert (
+        api_client.post(
+            f"/api/v1/ai/conversations/{conv_id}/extract",
+            headers=_auth(rec_token),
+        ).status_code
+        == 403
+    )
+    assert (
+        api_client.get(
+            f"/api/v1/ai/referral-drafts/{draft_id}",
+            headers=_auth(rec_token),
+        ).status_code
+        == 403
+    )
 
     # Colleague ref2 at SAME hospital (TASH) cannot access conversation or draft (403)
     assert (

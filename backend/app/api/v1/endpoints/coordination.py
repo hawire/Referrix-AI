@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     extract_request_audit_context,
     require_any_liaison,
-    require_receiving_liaison,
 )
 from app.core.config import get_settings
 from app.db.session import get_db
@@ -47,7 +46,7 @@ def create_appointment_endpoint(
     referral_id: uuid.UUID,
     payload: AppointmentCreateRequest,
     request: Request,
-    current_user: User = Depends(require_receiving_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> AppointmentResponse:
     """Create a scheduled or confirmed intake appointment."""
@@ -82,7 +81,7 @@ def update_appointment_endpoint(
     appointment_id: uuid.UUID,
     payload: AppointmentUpdateRequest,
     request: Request,
-    current_user: User = Depends(require_receiving_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> AppointmentResponse:
     """Modify scheduled times, clinician details, or appointment status."""

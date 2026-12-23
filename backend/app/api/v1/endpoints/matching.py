@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import extract_request_audit_context, require_referring_liaison
+from app.api.deps import extract_request_audit_context, require_any_liaison
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.auth import HospitalSummary
@@ -32,7 +32,7 @@ router = APIRouter(tags=["hospital-matching"])
 )
 def match_hospitals_endpoint(
     payload: HospitalMatchRequest,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> HospitalMatchResponse:
     """Run explainable deterministic hospital resource matching without AI-invented capacity."""
@@ -55,7 +55,7 @@ def select_draft_destination_endpoint(
     draft_id: uuid.UUID,
     payload: DraftSelectDestinationRequest,
     request: Request,
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> HospitalSummary:
     """Confirm destination hospital selection under human control before PDF generation/submission."""

@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_receiving_liaison, require_referring_liaison
+from app.api.deps import require_any_liaison
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.liaison_dashboard import (
@@ -29,7 +29,7 @@ router = APIRouter(prefix="/liaison/dashboard", tags=["liaison-dashboards"])
 def read_referring_dashboard(
     hospital_id: uuid.UUID | None = Query(default=None),
     recent_limit: int = Query(default=10, ge=1, le=50),
-    current_user: User = Depends(require_referring_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReferringDashboardResponse:
     """Return referring statistics and activity strictly for an authorized hospital."""
@@ -52,7 +52,7 @@ def read_referring_dashboard(
 def read_receiving_dashboard(
     hospital_id: uuid.UUID | None = Query(default=None),
     recent_limit: int = Query(default=10, ge=1, le=50),
-    current_user: User = Depends(require_receiving_liaison),
+    current_user: User = Depends(require_any_liaison),
     db: Session = Depends(get_db),
 ) -> ReceivingDashboardResponse:
     """Return incoming referral statistics and activity strictly for an authorized hospital."""

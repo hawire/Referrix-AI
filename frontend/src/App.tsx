@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider, getDefaultRouteForRole, useAuth } from './auth/AuthContext';
+import { AuthProvider, LIAISON_ROLES, getDefaultRouteForRole, useAuth } from './auth/AuthContext';
 import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AppShell } from './components/layout/AppShell';
 import { LoginPage } from './pages/LoginPage';
@@ -118,7 +118,7 @@ export function AppRoutes() {
       <Route
         path="/referring"
         element={
-          <ProtectedRoute allowedRoles={['REFERRING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReferringDashboardPage />
             </AppShell>
@@ -128,7 +128,7 @@ export function AppRoutes() {
       <Route
         path="/referring/create"
         element={
-          <ProtectedRoute allowedRoles={['REFERRING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <CreateReferralPage />
             </AppShell>
@@ -138,7 +138,7 @@ export function AppRoutes() {
       <Route
         path="/referring/assistant"
         element={
-          <ProtectedRoute allowedRoles={['REFERRING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReferringAssistantPage />
             </AppShell>
@@ -148,7 +148,7 @@ export function AppRoutes() {
       <Route
         path="/referring/referrals"
         element={
-          <ProtectedRoute allowedRoles={['REFERRING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReferralsListPage mode="referring" />
             </AppShell>
@@ -158,7 +158,7 @@ export function AppRoutes() {
       <Route
         path="/receiving"
         element={
-          <ProtectedRoute allowedRoles={['RECEIVING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReceivingDashboardPage />
             </AppShell>
@@ -168,7 +168,7 @@ export function AppRoutes() {
       <Route
         path="/receiving/assistant"
         element={
-          <ProtectedRoute allowedRoles={['RECEIVING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReceivingAssistantPage />
             </AppShell>
@@ -178,7 +178,7 @@ export function AppRoutes() {
       <Route
         path="/receiving/referrals"
         element={
-          <ProtectedRoute allowedRoles={['RECEIVING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReferralsListPage mode="receiving" />
             </AppShell>
@@ -188,7 +188,7 @@ export function AppRoutes() {
       <Route
         path="/receiving/resources"
         element={
-          <ProtectedRoute allowedRoles={['RECEIVING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReceivingResourcesPage />
             </AppShell>
@@ -198,7 +198,7 @@ export function AppRoutes() {
       <Route
         path="/referrals/:referralId"
         element={
-          <ProtectedRoute allowedRoles={['REFERRING_LIAISON', 'RECEIVING_LIAISON']}>
+          <ProtectedRoute allowedRoles={LIAISON_ROLES}>
             <AppShell>
               <ReferralDetailPage />
             </AppShell>
@@ -209,7 +209,7 @@ export function AppRoutes() {
         path="/notifications"
         element={
           <ProtectedRoute
-            allowedRoles={['SUPER_ADMIN', 'REFERRING_LIAISON', 'RECEIVING_LIAISON']}
+            allowedRoles={['SUPER_ADMIN', ...LIAISON_ROLES]}
           >
             <AppShell>
               <NotificationsPage />
